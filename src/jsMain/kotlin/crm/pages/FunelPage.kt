@@ -1,7 +1,7 @@
 package crm.pages
 
 import crm.api.CrmRepository
-import crm.api.MockCrmRepository
+import crm.api.FlexCrmApiProvider
 import crm.renderApp
 import crm.utils.*
 import kotlinx.browser.window
@@ -9,7 +9,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 
-private val repository: CrmRepository = MockCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderFunnels(): Element = div {
     val stagesContainer = div()

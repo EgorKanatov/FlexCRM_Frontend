@@ -66,12 +66,19 @@ data class DealDto(
 )
 
 @Serializable
+enum class TaskStatus(val title: String) {
+    NEW("К выполнению"), IN_PROGRESS("В работе"), BLOCKED("Заблокирована"), DONE("Выполнена")
+}
+
+@Serializable
 data class TaskDto(
     val id: Long,
     val title: String,
     val deadline: String,
     val priority: String,
-    val assignee: String = "Егор"
+    val assignee: String = "Егор",
+    val assigneeId: Long? = null,
+    val status: TaskStatus = TaskStatus.NEW
 )
 
 @Serializable

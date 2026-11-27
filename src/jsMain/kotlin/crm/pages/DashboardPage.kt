@@ -3,7 +3,6 @@ package crm.pages
 import crm.Page
 import crm.api.ApiGeneralActivity
 import crm.api.CrmRepository
-import crm.api.ApiCrmRepository
 import crm.api.FlexCrmApiProvider
 import crm.currentPage
 import crm.currentUser
@@ -13,7 +12,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 
-private val repository: CrmRepository = ApiCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderDashboard(): Element = div("dashboard-page") {
     val overview = div("dashboard-content")

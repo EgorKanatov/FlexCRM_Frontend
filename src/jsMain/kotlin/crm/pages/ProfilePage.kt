@@ -14,7 +14,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLTextAreaElement
 
-private val repository: CrmRepository = ApiCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderProfile(): Element = div {
     val container = div()

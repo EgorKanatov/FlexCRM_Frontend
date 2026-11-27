@@ -3,7 +3,6 @@ package crm.pages
 import crm.api.CrmRepository
 import crm.api.DealDto
 import crm.api.ApiCreateDealRequest
-import crm.api.ApiCrmRepository
 import crm.api.FlexCrmApiProvider
 import crm.renderApp
 import crm.utils.*
@@ -17,7 +16,7 @@ import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 import org.w3c.dom.HTMLTextAreaElement
 
-private val repository: CrmRepository = ApiCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderDeals(): Element = div {
     val kanbanContainer = div()
@@ -94,7 +93,7 @@ fun renderDeals(): Element = div {
                             }.apply { title = "Удалить стадию" })
                         })
 
-                        appendChild(div("col-meta") { textContent = "${stageDeals.size} сделок · ${money(totalAmount)}" })
+                        appendChild(div("col-meta") { textContent = "${stageDeals.size} · ${money(totalAmount)}" })
                         stageDeals.forEach { deal -> appendChild(renderDealCard(deal, stageIndex, currentStages)) }
                         appendChild(button("+ Добавить сделку", "secondary") {
                             MainScope().launch {
@@ -136,7 +135,8 @@ private fun renderDealCard(deal: DealDto, stageIndex: Int, stages: List<String>)
         dragEvent.dataTransfer?.setData("text/plain", deal.id.toString())
     })
 
-    appendChild(tag("strong") { textContent = deal.company })
+    appendChild(tag("strong") { textContent = deal.title })
+    appendChild(div("deal-meta") { textContent = deal.company })
     appendChild(div { textContent = money(deal.amount) })
     appendChild(div("deal-meta") {
         appendChild(tag("span") { textContent = "👤 ${deal.responsibleUser}" })
@@ -168,7 +168,7 @@ private fun renderDealCard(deal: DealDto, stageIndex: Int, stages: List<String>)
 
         val actionsRight = div("card-actions") {
             appendChild(button("🗑️", "card-btn danger") {
-                if (window.confirm("Удалить сделку \"${deal.company}\"?")) {
+                if (window.confirm("Удалить сделку \"${deal.title}\"?")) {
                     MainScope().launch {
                         repository.deleteDeal(deal.id)
                         renderApp()

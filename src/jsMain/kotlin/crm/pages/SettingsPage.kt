@@ -3,7 +3,7 @@ package crm.pages
 import crm.currentUser
 import crm.api.CrmRepository
 import crm.api.EmployeeDto
-import crm.api.MockCrmRepository
+import crm.api.FlexCrmApiProvider
 import crm.api.SettingsDto
 import crm.renderApp
 import crm.utils.*
@@ -15,7 +15,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 
-private val repository: CrmRepository = MockCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderSettings(): Element = div {
     val nameInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control" }

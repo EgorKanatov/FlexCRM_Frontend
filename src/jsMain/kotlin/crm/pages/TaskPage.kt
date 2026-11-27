@@ -2,8 +2,11 @@ package crm.pages
 
 import crm.api.CrmRepository
 import crm.api.EmployeeDto
-import crm.api.MockCrmRepository
+import crm.api.FlexCrmApiProvider
 import crm.api.TaskDto
+import crm.api.TaskStatus
+import crm.UserRole
+import crm.currentUser
 import crm.renderApp
 import crm.utils.*
 import kotlinx.browser.document
@@ -14,17 +17,19 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 
-private val repository: CrmRepository = MockCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderTasks(): Element = div {
+    val user = currentUser ?: return@div
+    val personal = user.role == UserRole.EMPLOYEE
     val listContainer = div()
 
     appendChild(div("page-head") {
         appendChild(div {
-            appendChild(tag("h1") { textContent = "Задачи" })
-            appendChild(div("muted") { textContent = "Список дел и поручений" })
+            appendChild(tag("h1") { textContent = if (personal) "Мои задачи" else "Задачи команды" })
+            appendChild(div("muted") { textContent = if (personal) "Ваши поручения, сроки и прогресс" else "Назначения и ход работы" })
         })
-        appendChild(button("+ Добавить задачу", "primary") {
+        if (!personal) appendChild(button("+ Добавить задачу", "primary") {
             MainScope().launch {
                 val assignees = repository.getTaskAssignees()
                 if (assignees.isEmpty()) {
@@ -42,19 +47,28 @@ fun renderTasks(): Element = div {
     listContainer.textContent = "Загрузка задач..."
 
     MainScope().launch {
-        val tasks = repository.getTasks()
-        val assignees = repository.getTaskAssignees()
+        val tasks = if (personal) user.employeeId?.let { repository.getAssignedTasks(it) }.orEmpty()
+            else repository.getTasks()
+        val assignees = if (personal) emptyList() else repository.getTaskAssignees()
         listContainer.innerHTML = ""
 
+        listContainer.appendChild(div("task-summary") {
+            TaskStatus.entries.forEach { status ->
+                appendChild(div("panel task-summary-card") {
+                    appendChild(div("muted") { textContent = status.title })
+                    appendChild(tag("strong") { textContent = tasks.count { it.status == status }.toString() })
+                })
+            }
+        })
         listContainer.appendChild(div("panel") {
             if (tasks.isEmpty()) {
                 appendChild(div {
                     setAttribute("style", "padding: 16px; text-align: center; color: #888;")
-                    textContent = "Нет активных задач"
+                    textContent = if (personal) "Вам пока не назначены задачи" else "Задач пока нет"
                 })
             } else {
-                tasks.forEach { task ->
-                    appendChild(taskItem(task, assignees) {
+                tasks.sortedWith(compareBy<TaskDto> { it.status == TaskStatus.DONE }.thenBy { it.deadline }).forEach { task ->
+                    appendChild(taskItem(task, assignees, personal, user.employeeId) {
                         renderApp()
                     })
                 }
@@ -63,27 +77,28 @@ fun renderTasks(): Element = div {
     }
 }
 
-private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, onDelete: () -> Unit) = div("task-row") {
-    setAttribute("style", "display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #eee;")
+private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, personal: Boolean, employeeId: Long?, refresh: () -> Unit) = div("task-row") {
 
     appendChild(div {
         appendChild(tag("strong") { textContent = task.title })
         appendChild(tag("br"))
         appendChild(tag("span", "muted") { textContent = "Срок: ${task.deadline.replace("T", " ")}" })
+        if (!personal) {
         val assigneeSelect = (document.createElement("select") as HTMLSelectElement).apply {
             className = "form-control task-assignee"
             title = "Переназначить ответственного"
             assignees.forEach { employee ->
                 val option = document.createElement("option")
                 option.textContent = employee.name
-                option.setAttribute("value", employee.name)
+                option.setAttribute("value", employee.id.toString())
                 appendChild(option)
             }
-            value = task.assignee
+            value = (task.assigneeId ?: assignees.singleOrNull { it.name == task.assignee }?.id)?.toString().orEmpty()
             addEventListener("change", {
+                val employee = assignees.firstOrNull { it.id.toString() == value } ?: return@addEventListener
                 MainScope().launch {
-                    repository.updateTask(task.copy(assignee = value))
-                    onDelete()
+                    repository.updateTask(task.copy(assignee = employee.name, assigneeId = employee.id))
+                    refresh()
                 }
             })
         }
@@ -91,10 +106,10 @@ private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, onDelete: () -
             appendChild(tag("span", "muted") { textContent = "Ответственный" })
             appendChild(assigneeSelect)
         })
+        }
     })
 
-    appendChild(div {
-        setAttribute("style", "display: flex; align-items: center; gap: 12px;")
+    appendChild(div("task-actions") {
         val badgeClass = when (task.priority) {
             "Высокий" -> "badge orange"
             "Средний" -> "badge blue"
@@ -102,11 +117,35 @@ private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, onDelete: () -
         }
         appendChild(tag("span", badgeClass) { textContent = task.priority })
 
-        appendChild(button("Удалить", "secondary") {
+        if (personal && employeeId != null) {
+            appendChild((document.createElement("select") as HTMLSelectElement).apply {
+                className = "form-control task-status"
+                setAttribute("aria-label", "Статус задачи «${task.title}»")
+                TaskStatus.entries.forEach { status ->
+                    appendChild(tag("option") {
+                        setAttribute("value", status.name)
+                        textContent = status.title
+                    })
+                }
+                value = task.status.name
+                addEventListener("change", {
+                    val status = TaskStatus.valueOf(value)
+                    disabled = true
+                    MainScope().launch {
+                        runCatching { repository.updateAssignedTaskStatus(employeeId, task.id, status) }
+                            .onFailure { window.alert(it.message ?: "Не удалось изменить статус") }
+                        refresh()
+                    }
+                })
+            })
+        } else {
+            appendChild(tag("span", "badge task-state") { textContent = task.status.title })
+        }
+        if (!personal) appendChild(button("Удалить", "secondary") {
             if (window.confirm("Удалить задачу \"${task.title}\"?")) {
                 MainScope().launch {
                     repository.deleteTask(task.id)
-                    onDelete()
+                    refresh()
                 }
             }
         }.apply {
@@ -134,7 +173,7 @@ private fun showAddTaskModal(assignees: List<EmployeeDto>, onSuccess: () -> Unit
         assignees.forEach { employee ->
             val option = document.createElement("option")
             option.textContent = employee.name
-            option.setAttribute("value", employee.name)
+            option.setAttribute("value", employee.id.toString())
             appendChild(option)
         }
     }
@@ -170,12 +209,15 @@ private fun showAddTaskModal(assignees: List<EmployeeDto>, onSuccess: () -> Unit
                         return@button
                     }
 
+                    val assignee = assignees.firstOrNull { it.id.toString() == assigneeSelect.value }
+                        ?: return@button
                     val newTask = TaskDto(
                         id = 0,
                         title = titleInput.value,
                         deadline = deadlineInput.value,
                         priority = prioritySelect.value,
-                        assignee = assigneeSelect.value
+                        assignee = assignee.name,
+                        assigneeId = assignee.id
                     )
 
                     MainScope().launch {

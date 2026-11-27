@@ -23,7 +23,8 @@ enum class UserRole(val title: String, val description: String) {
 data class User(
     val name: String,
     val email: String,
-    val role: UserRole
+    val role: UserRole,
+    val employeeId: Long?
 )
 
 var currentUser: User? = null
@@ -99,6 +100,19 @@ private fun navButton(label: String, page: Page): Element = button(label, "nav-i
 }
 
 private fun topbar(user: User): Element = tag("header", "topbar") {
+    appendChild(div("workspace-heading") {
+        appendChild(div("muted") { textContent = "Рабочее пространство" })
+        appendChild(div {
+            textContent = when (currentPage) {
+                Page.DASHBOARD -> "Обзор"
+                Page.CLIENTS -> "Клиенты"
+                Page.DEALS -> "Сделки"
+                Page.PROFILE -> "Карточка клиента"
+                Page.TASKS -> "Задачи"
+                Page.SETTINGS -> "Настройки"
+            }
+        })
+    })
     appendChild(div("user") {
         val initials = user.name.trim().take(1).ifEmpty { "U" }.uppercase()
         appendChild(div("avatar") { textContent = initials })
@@ -106,14 +120,12 @@ private fun topbar(user: User): Element = tag("header", "topbar") {
             appendChild(tag("strong") { textContent = user.name })
             appendChild(div("muted") { textContent = user.role.title })
         })
-        appendChild(button("Выйти", "secondary") {
+        appendChild(button("Выйти", "secondary logout") {
             MainScope().launch {
                 FlexCrmApiProvider.client.logout()
                 currentUser = null
                 renderApp()
             }
-        }.apply {
-            setAttribute("style", "margin-left: 14px; font-size: 12px; padding: 6px 12px; cursor: pointer; color: #e53e3e; border-color: #fed7d7;")
         })
     })
 }
@@ -148,6 +160,9 @@ private fun renderAuthScreen(): Element {
             appendChild(tag("h2") { textContent = if (registrationMode) "Новая компания" else "FlexCRM" })
             appendChild(div("subtitle") {
                 textContent = if (registrationMode) "Создайте компанию и аккаунт администратора" else "Войдите в рабочее пространство"
+            })
+            appendChild(div("demo-notice") {
+                textContent = "Демо-вход по email: admin@flexcrm.ru, bulat@flexcrm.ru или yarik@flexcrm.ru"
             })
 
             if (registrationMode) {
@@ -190,7 +205,7 @@ private fun renderAuthScreen(): Element {
                         }
                     }.onSuccess { user ->
                         val role = UserRole.entries.firstOrNull { it.name == user.role } ?: UserRole.EMPLOYEE
-                        currentUser = User("${user.firstName} ${user.lastName}".trim(), user.email, role)
+                        currentUser = User("${user.firstName} ${user.lastName}".trim(), user.email, role, user.id.substringAfterLast('-').toLongOrNull())
                         registrationMode = false
                         renderApp()
                     }.onFailure { error ->

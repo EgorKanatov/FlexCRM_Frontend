@@ -1,7 +1,7 @@
 package crm.pages
 
 import crm.Page
-import crm.api.ApiCrmRepository
+import crm.api.FlexCrmApiProvider
 import crm.api.ClientDto
 import crm.api.CrmRepository
 import crm.currentPage
@@ -15,7 +15,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 
-private val repository: CrmRepository = ApiCrmRepository
+private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderClients(): Element = div {
     val tableContainer = div()

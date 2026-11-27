@@ -11,6 +11,8 @@ interface CrmRepository {
     suspend fun getDashboardStats(): DashboardStatsDto
     suspend fun addDeal(deal: DealDto): DealDto
     suspend fun getTasks(): List<TaskDto>
+    suspend fun getAssignedTasks(employeeId: Long): List<TaskDto>
+    suspend fun updateAssignedTaskStatus(employeeId: Long, taskId: Long, status: TaskStatus)
     suspend fun addTask(task: TaskDto): TaskDto
     suspend fun updateTask(task: TaskDto)
     suspend fun getFunnelStages(): List<String>
@@ -63,14 +65,14 @@ object MockCrmRepository : CrmRepository {
     private val mockTasks = mutableListOf(
         TaskDto(1, "Позвонить клиенту ООО Альфа", "2026-09-15T14:00", "Высокий", "Булат"),
         TaskDto(2, "Отправить договор ИП Сидоров", "2026-09-15T17:00", "Средний", "Булат"),
-        TaskDto(3, "Подготовить презентацию для TechSoft", "2026-09-16T10:00", "Средний", "Ярик"),
-        TaskDto(4, "Проверить документы", "2026-09-13T12:00", "Низкий", "Ярик")
+        TaskDto(3, "Подготовить презентацию для TechSoft", "2026-09-16T10:00", "Средний", "Ярик", 3, TaskStatus.IN_PROGRESS),
+        TaskDto(4, "Проверить документы", "2026-09-13T12:00", "Низкий", "Ярик", 3)
     )
 
     private val mockEmployees = mutableListOf(
         EmployeeDto(1, "Егор Канатов", "admin@flexcrm.ru", "Владелец", "+7 900 111-22-33"),
         EmployeeDto(2, "Булат", "bulat@flexcrm.ru", "Менеджер", "+7 900 222-33-44"),
-        EmployeeDto(3, "Ярик", "yarik@flexcrm.ru", "Менеджер", "+7 900 333-44-55")
+        EmployeeDto(3, "Ярик", "yarik@flexcrm.ru", "Сотрудник", "+7 900 333-44-55")
     )
 
     private val mockFunnelStages = mutableListOf(
@@ -98,7 +100,7 @@ object MockCrmRepository : CrmRepository {
 
     override suspend fun addClient(client: ClientDto): ClientDto {
         delay(300)
-        val newClient = client.copy(id = (mockClients.size + 1).toLong())
+        val newClient = client.copy(id = (mockClients.maxOfOrNull { it.id } ?: 0L) + 1)
         mockClients.add(0, newClient)
         return newClient
     }
@@ -139,7 +141,7 @@ object MockCrmRepository : CrmRepository {
 
     override suspend fun addDeal(deal: DealDto): DealDto {
         delay(300)
-        val newDeal = deal.copy(id = (mockDeals.size + 1).toLong())
+        val newDeal = deal.copy(id = (mockDeals.maxOfOrNull { it.id } ?: 0L) + 1)
         mockDeals.add(0, newDeal)
         return newDeal
     }
@@ -149,9 +151,22 @@ object MockCrmRepository : CrmRepository {
         return mockTasks.toList()
     }
 
+    private fun TaskDto.belongsTo(employeeId: Long): Boolean =
+        assigneeId?.let { it == employeeId }
+            ?: (mockEmployees.filter { it.name == assignee }.singleOrNull()?.id == employeeId)
+
+    override suspend fun getAssignedTasks(employeeId: Long): List<TaskDto> =
+        mockTasks.filter { it.belongsTo(employeeId) }
+
+    override suspend fun updateAssignedTaskStatus(employeeId: Long, taskId: Long, status: TaskStatus) {
+        val index = mockTasks.indexOfFirst { it.id == taskId && it.belongsTo(employeeId) }
+        require(index >= 0) { "Задача больше вам не назначена" }
+        mockTasks[index] = mockTasks[index].copy(status = status)
+    }
+
     override suspend fun addTask(task: TaskDto): TaskDto {
         delay(300)
-        val newTask = task.copy(id = (mockTasks.size + 1).toLong())
+        val newTask = task.copy(id = (mockTasks.maxOfOrNull { it.id } ?: 0L) + 1)
         mockTasks.add(newTask)
         return newTask
     }
@@ -180,7 +195,7 @@ object MockCrmRepository : CrmRepository {
     override suspend fun addEmployee(employee: EmployeeDto): EmployeeDto {
         require(!employee.isAdministrator()) { "Нельзя создать дополнительную учётную запись администратора" }
         delay(300)
-        val newEmp = employee.copy(id = (mockEmployees.size + 1).toLong())
+        val newEmp = employee.copy(id = (mockEmployees.maxOfOrNull { it.id } ?: 0L) + 1)
         mockEmployees.add(newEmp)
         return newEmp
     }
@@ -239,7 +254,7 @@ object MockCrmRepository : CrmRepository {
 
     override suspend fun addNote(note: NoteDto): NoteDto {
         delay(200)
-        val newNote = note.copy(id = (mockNotes.size + 1).toLong())
+        val newNote = note.copy(id = (mockNotes.maxOfOrNull { it.id } ?: 0L) + 1)
         mockNotes.add(newNote)
         return newNote
     }
@@ -256,7 +271,7 @@ object MockCrmRepository : CrmRepository {
 
     override suspend fun addComment(comment: CommentDto): CommentDto {
         delay(200)
-        val newComment = comment.copy(id = (mockComments.size + 1).toLong())
+        val newComment = comment.copy(id = (mockComments.maxOfOrNull { it.id } ?: 0L) + 1)
         mockComments.add(newComment)
         return newComment
     }
@@ -283,7 +298,7 @@ object ApiCrmRepository : CrmRepository by MockCrmRepository {
                     id = deal.id.toLocalId(),
                     title = deal.title,
                     company = deal.client.companyName ?: "${deal.client.firstName} ${deal.client.lastName}".trim(),
-                    amount = deal.amount ?: 0.0,
+                    amount = deal.amount,
                     responsibleUser = deal.responsibleUserName ?: "-",
                     stage = stage.name,
                     date = deal.expectedCloseAt?.substringBefore('T') ?: "-"
@@ -308,7 +323,7 @@ object ApiCrmRepository : CrmRepository by MockCrmRepository {
         return api.getPipelineStages(pipeline.id).body.sortedBy { it.position }.map { it.name }
     }
 
-    override suspend fun getTaskAssignees(): List<EmployeeDto> = api.getUsers().body.map {
+    override suspend fun getTaskAssignees(): List<EmployeeDto> = api.getUsers().body.filterNot { it.role == "ADMIN" }.map {
         EmployeeDto(it.id.toLocalId(), listOf(it.firstName, it.lastName).filter(String::isNotBlank).joinToString(" "), "-", "Сотрудник", "-")
     }
 
