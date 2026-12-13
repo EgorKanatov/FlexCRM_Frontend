@@ -1,0 +1,12 @@
+.git
+.github
+.gradle
+.kotlin
+build
+node_modules
+local.properties
+scripts
+*.md
+backend
+.env
+.env.*

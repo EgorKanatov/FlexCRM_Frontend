@@ -286,7 +286,7 @@ private class BillingPage {
                 val confirmLabel = if (billingNumber(quote.due_now) == 0.0) "Подтвердить изменение" else if (subscription.test_payments == true) "Оплатить (тест)" else "Подтвердить заказ"
                 appendChild(action(confirmLabel, "primary") confirm@{
                     if (requestVersion != version) return@confirm
-                    val key = confirmKey ?: (window.asDynamic().crypto.randomUUID() as String).also { confirmKey = it }
+                    val key = confirmKey ?: requestId().also { confirmKey = it }
                     val order: dynamic = try {
                         api("confirmBillingQuote", body = obj("quote_id" to billingText(quote.id)), key = key)
                     } catch (error: ApiError) {

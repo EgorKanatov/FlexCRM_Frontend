@@ -37,6 +37,15 @@ private val scope = MainScope()
 private var refreshing: Deferred<Unit>? = null
 private var sessionVersion = 0
 
+fun requestId(): String {
+    val bytes = js("new Uint8Array(16)")
+    window.asDynamic().crypto.getRandomValues(bytes)
+    bytes[6] = ((bytes[6] as Int) and 15) or 64
+    bytes[8] = ((bytes[8] as Int) and 63) or 128
+    val hex = (0..15).joinToString("") { (bytes[it] as Int).toString(16).padStart(2, '0') }
+    return "${hex.take(8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20)}"
+}
+
 private suspend fun refresh(version: Int) {
     if (version != sessionVersion) return
     val pending = refreshing ?: scope.async<Unit> {
@@ -65,7 +74,7 @@ suspend fun api(
         options.body = JSON.stringify(body)
     }
     if (method != "GET" && template.startsWith("/api/v1/billing/")) {
-        headers["Idempotency-Key"] = key ?: window.asDynamic().crypto.randomUUID()
+        headers["Idempotency-Key"] = key ?: requestId()
     }
     suspend fun send() = window.fetch(url, options).await()
     val version = sessionVersion
