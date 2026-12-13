@@ -23,6 +23,9 @@ fun renderTasks(): Element = div {
     val user = currentUser ?: return@div
     val personal = user.role == UserRole.EMPLOYEE
     val listContainer = div()
+    appendChild(div("demo-notice") {
+        textContent = "Задачи работают в демо-режиме. Назначения и статусы сохраняются только до перезагрузки страницы."
+    })
 
     appendChild(div("page-head") {
         appendChild(div {
@@ -94,10 +97,19 @@ private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, personal: Bool
                 appendChild(option)
             }
             value = (task.assigneeId ?: assignees.singleOrNull { it.name == task.assignee }?.id)?.toString().orEmpty()
+            if (value.isBlank()) {
+                val unassigned = document.createElement("option")
+                unassigned.textContent = "Выберите исполнителя"
+                unassigned.setAttribute("value", "")
+                unassigned.setAttribute("disabled", "")
+                appendChild(unassigned)
+                value = ""
+            }
             addEventListener("change", {
                 val employee = assignees.firstOrNull { it.id.toString() == value } ?: return@addEventListener
                 MainScope().launch {
-                    repository.updateTask(task.copy(assignee = employee.name, assigneeId = employee.id))
+                    runCatching { repository.updateTask(task.copy(assignee = employee.name, assigneeId = employee.id)) }
+                        .onFailure { window.alert(it.message ?: "Не удалось назначить исполнителя") }
                     refresh()
                 }
             })

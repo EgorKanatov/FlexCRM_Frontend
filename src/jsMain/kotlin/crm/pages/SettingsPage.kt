@@ -146,6 +146,14 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
 
     val nameInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; placeholder = "Иван Иванов" }
     val emailInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; placeholder = "login@flexcrm.ru" }
+    emailInput.type = "email"
+    val passwordInput = (document.createElement("input") as HTMLInputElement).apply {
+        className = "form-control"
+        type = "password"
+        placeholder = "Пароль для входа"
+        autocomplete = "new-password"
+        setAttribute("aria-label", "Пароль сотрудника")
+    }
     val phoneInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; placeholder = "+7 999 000-00-00" }
     val roleSelect = (document.createElement("select") as HTMLSelectElement).apply {
         className = "form-control"
@@ -164,7 +172,8 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
 
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Имя *" }); appendChild(nameInput) })
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Логин (Email) *" }); appendChild(emailInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Телефон" }); appendChild(phoneInput) })
+            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Пароль *" }); appendChild(passwordInput) })
+            appendChild(div("muted") { textContent = "Передайте сотруднику email и пароль для первого входа." })
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Роль / Должность" }); appendChild(roleSelect) })
 
             appendChild(div("modal-actions") {
@@ -172,8 +181,13 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
                     root.removeChild(modalBackdrop)
                 })
                 appendChild(button("Создать", "primary") {
-                    if (nameInput.value.isBlank() || emailInput.value.isBlank()) {
-                        window.alert("Заполните имя и логин (email)!")
+                    if (nameInput.value.isBlank() || !emailInput.checkValidity() || emailInput.value.isBlank() || passwordInput.value.isBlank()) {
+                        window.alert("Укажите имя, корректный email и пароль")
+                        return@button
+                    }
+                    val password = passwordInput.value
+                    if ((js("Array.from(password).length") as Int) < 8 || password.encodeToByteArray().size > 72) {
+                        window.alert("Пароль должен содержать минимум 8 символов и занимать до 72 байт UTF-8")
                         return@button
                     }
 
@@ -186,7 +200,7 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
                     )
 
                     MainScope().launch {
-                        runCatching { repository.addEmployee(newEmp) }
+                        runCatching { repository.addEmployee(newEmp, passwordInput.value) }
                             .onSuccess {
                                 root.removeChild(modalBackdrop)
                                 onSuccess()

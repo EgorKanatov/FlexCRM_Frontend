@@ -60,8 +60,13 @@ fun renderProfile(): Element = div {
             return@launch
         }
 
-        val notes = repository.getClientNotes(clientId)
-        val comments = repository.getClientComments(clientId)
+        val commentsResult = runCatching { repository.getClientComments(clientId) }
+        val comments = commentsResult.getOrDefault(emptyList())
+        commentsResult.exceptionOrNull()?.let { error ->
+            container.appendChild(div("dashboard-load-error") {
+                textContent = error.message ?: "Не удалось загрузить комментарии"
+            })
+        }
 
         container.appendChild(div("profile-head") {
             val initials = client.name.split(" ").let { parts ->
@@ -103,21 +108,21 @@ fun renderProfile(): Element = div {
                 appendChild(field("Источник", client.source))
             })
 
-            // Правая колонка: Заметки, теги и комментарии
+            // Правая колонка: Теги и комментарии
             appendChild(div {
-                // Заметки и теги
+                // Теги
                 appendChild(div("profile-card") {
                     setAttribute("style", "margin-bottom: 24px;")
                     appendChild(div {
                         setAttribute("style", "display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;")
-                        appendChild(tag("h3") { textContent = "Заметки и теги" })
+                        appendChild(tag("h3") { textContent = "Теги" })
                         appendChild(button("+ Тег", "secondary") {
                             val newTag = window.prompt("Введите название тега:")
                             if (!newTag.isNullOrBlank() && !client.tags.contains(newTag)) {
                                 MainScope().launch {
-                                    val updated = client.copy(tags = client.tags + newTag)
-                                    repository.updateClient(updated)
-                                    renderApp()
+                                    runCatching { repository.setClientTags(client.id, client.tags + newTag.trim()) }
+                                        .onSuccess { renderApp() }
+                                        .onFailure { window.alert(it.message ?: "Не удалось сохранить тег") }
                                 }
                             }
                         })
@@ -134,9 +139,9 @@ fun renderProfile(): Element = div {
                                     addEventListener("click", {
                                         if (window.confirm("Удалить тег \"$tagText\"?")) {
                                             MainScope().launch {
-                                                val updated = client.copy(tags = client.tags.filter { it != tagText })
-                                                repository.updateClient(updated)
-                                                renderApp()
+                                                runCatching { repository.setClientTags(client.id, client.tags.filter { it != tagText }) }
+                                                    .onSuccess { renderApp() }
+                                                    .onFailure { window.alert(it.message ?: "Не удалось удалить тег") }
                                             }
                                         }
                                     })
@@ -145,47 +150,7 @@ fun renderProfile(): Element = div {
                         }
                     })
 
-                    appendChild(tag("hr").apply { setAttribute("style", "margin: 16px 0; border: none; border-top: 1px solid #eee;") })
 
-                    val notesListDiv = div()
-                    notesListDiv.innerHTML = ""
-                    if (notes.isEmpty()) {
-                        notesListDiv.appendChild(div("muted") { textContent = "Нет заметок" })
-                    } else {
-                        notes.forEach { note ->
-                            notesListDiv.appendChild(div("field") {
-                                setAttribute("style", "display: flex; justify-content: space-between; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid #f0f0f0;")
-                                appendChild(div {
-                                    appendChild(tag("p") { textContent = note.text; setAttribute("style", "margin: 0 0 4px 0;") })
-                                    appendChild(tag("span", "muted") { textContent = note.date; setAttribute("style", "font-size: 11px;") })
-                                })
-                                appendChild(button("✕", "link-btn") {
-                                    MainScope().launch {
-                                        repository.deleteNote(note.id)
-                                        renderApp()
-                                    }
-                                }.apply { setAttribute("style", "color: #ff4d4f; padding: 0 4px;") })
-                            })
-                        }
-                    }
-                    appendChild(notesListDiv)
-
-                    // Форма добавления заметки
-                    val noteTextArea = (document.createElement("textarea") as HTMLTextAreaElement).apply {
-                        className = "form-control"
-                        placeholder = "Введите текст заметки..."
-                        setAttribute("style", "margin-top: 12px; height: 60px; resize: vertical;")
-                    }
-                    appendChild(noteTextArea)
-                    appendChild(button("Добавить заметку", "secondary") {
-                        val text = noteTextArea.value.trim()
-                        if (text.isNotBlank()) {
-                            MainScope().launch {
-                                repository.addNote(NoteDto(id = 0, clientId = client.id, text = text, date = "16.09.2026"))
-                                renderApp()
-                            }
-                        }
-                    }.apply { setAttribute("style", "margin-top: 8px;") })
                 })
 
                 // Комментарии
@@ -221,7 +186,9 @@ fun renderProfile(): Element = div {
                         val text = commentInput.value.trim()
                         if (text.isNotBlank()) {
                             MainScope().launch {
-                                repository.addComment(CommentDto(id = 0, clientId = client.id, author = "Егор Канатов", text = text, date = "16.09.2026"))
+                                runCatching {
+                                    repository.addComment(CommentDto(id = 0, clientId = client.id, author = "", text = text, date = ""))
+                                }.onFailure { window.alert(it.message ?: "Не удалось отправить комментарий") }
                                 renderApp()
                             }
                         }

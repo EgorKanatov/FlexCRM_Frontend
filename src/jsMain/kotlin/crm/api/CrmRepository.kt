@@ -7,6 +7,7 @@ interface CrmRepository {
     suspend fun addClient(client: ClientDto): ClientDto
     suspend fun getClientById(id: Long): ClientDto?
     suspend fun updateClient(client: ClientDto)
+    suspend fun setClientTags(clientId: Long, tags: List<String>)
     suspend fun getDeals(): List<DealDto>
     suspend fun getDashboardStats(): DashboardStatsDto
     suspend fun addDeal(deal: DealDto): DealDto
@@ -22,15 +23,12 @@ interface CrmRepository {
     suspend fun deleteDeal(dealId: Long)
     suspend fun getSettings(): SettingsDto
     suspend fun updateSettings(settings: SettingsDto): SettingsDto
-    suspend fun getClientNotes(clientId: Long): List<NoteDto>
-    suspend fun addNote(note: NoteDto): NoteDto
-    suspend fun deleteNote(noteId: Long)
     suspend fun getClientComments(clientId: Long): List<CommentDto>
     suspend fun addComment(comment: CommentDto): CommentDto
     suspend fun deleteTask(taskId: Long)
     suspend fun getEmployees(): List<EmployeeDto>
     suspend fun getTaskAssignees(): List<EmployeeDto>
-    suspend fun addEmployee(employee: EmployeeDto): EmployeeDto
+    suspend fun addEmployee(employee: EmployeeDto, password: String = ""): EmployeeDto
     suspend fun deleteEmployee(employeeId: Long)
 }
 
@@ -42,6 +40,9 @@ data class DashboardStatsDto(
 )
 
 object MockCrmRepository : CrmRepository {
+    override suspend fun setClientTags(clientId: Long, tags: List<String>) {
+        getClientById(clientId)?.let { updateClient(it.copy(tags = tags)) }
+    }
     private val mockClients = mutableListOf(
         ClientDto(1, "Иван Петров", "ООО Альфа", "+7 912 345-67-89", "ivan@alfa.ru", "Активный", "Булат", "Генеральный директор", "Сайт", listOf("B2B", "CRM", "Приоритетный")),
         ClientDto(2, "Анна Смирнова", "ИП Смирнова", "+7 987 654-32-10", "anna@mail.ru", "Лид", "Егор", "ИП", "Рекомендация", listOf("VIP")),
@@ -82,11 +83,6 @@ object MockCrmRepository : CrmRepository {
     private var mockSettings = SettingsDto(
         name = "Егор Канатов",
         email = "admin@flexcrm.ru"
-    )
-
-    private val mockNotes = mutableListOf(
-        NoteDto(1, 1, "Потенциально крупный клиент. Интересуется внедрением CRM для отдела продаж.", "12.09.2026"),
-        NoteDto(2, 1, "Просили выслать коммерческое предложение до пятницы.", "13.09.2026")
     )
 
     private val mockComments = mutableListOf(
@@ -192,7 +188,7 @@ object MockCrmRepository : CrmRepository {
         return mockEmployees.filterNot { it.isAdministrator() }
     }
 
-    override suspend fun addEmployee(employee: EmployeeDto): EmployeeDto {
+    override suspend fun addEmployee(employee: EmployeeDto, password: String): EmployeeDto {
         require(!employee.isAdministrator()) { "Нельзя создать дополнительную учётную запись администратора" }
         delay(300)
         val newEmp = employee.copy(id = (mockEmployees.maxOfOrNull { it.id } ?: 0L) + 1)
@@ -247,23 +243,6 @@ object MockCrmRepository : CrmRepository {
         return settings
     }
 
-    override suspend fun getClientNotes(clientId: Long): List<NoteDto> {
-        delay(150)
-        return mockNotes.filter { it.clientId == clientId }
-    }
-
-    override suspend fun addNote(note: NoteDto): NoteDto {
-        delay(200)
-        val newNote = note.copy(id = (mockNotes.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockNotes.add(newNote)
-        return newNote
-    }
-
-    override suspend fun deleteNote(noteId: Long) {
-        delay(200)
-        mockNotes.removeAll { it.id == noteId }
-    }
-
     override suspend fun getClientComments(clientId: Long): List<CommentDto> {
         delay(150)
         return mockComments.filter { it.clientId == clientId }
@@ -281,6 +260,21 @@ private fun EmployeeDto.isAdministrator(): Boolean =
     role.contains("администратор", ignoreCase = true) || role.contains("владелец", ignoreCase = true)
 
 object ApiCrmRepository : CrmRepository by MockCrmRepository {
+    override suspend fun setClientTags(clientId: Long, tags: List<String>) {
+        HttpFlexCrmApi.setClientTags(clientUuid(clientId), tags)
+    }
+    private fun clientUuid(id: Long): String =
+        localIds.entries.firstOrNull { it.value == id }?.key ?: error("Клиент не найден")
+    override suspend fun getClientComments(clientId: Long): List<CommentDto> =
+        HttpFlexCrmApi.getComments(clientUuid(clientId), clientId)
+    override suspend fun addComment(comment: CommentDto): CommentDto =
+        HttpFlexCrmApi.createComment(clientUuid(comment.clientId), comment)
+    override suspend fun addClient(client: ClientDto): ClientDto =
+        HttpFlexCrmApi.createClient(client).toClientDto()
+    override suspend fun addEmployee(employee: EmployeeDto, password: String): EmployeeDto =
+        HttpFlexCrmApi.createEmployee(employee, password)
+
+    override suspend fun getEmployees(): List<EmployeeDto> = HttpFlexCrmApi.getEmployees()
     private val api: FlexCrmApi
         get() = FlexCrmApiProvider.client
 
@@ -324,7 +318,7 @@ object ApiCrmRepository : CrmRepository by MockCrmRepository {
     }
 
     override suspend fun getTaskAssignees(): List<EmployeeDto> = api.getUsers().body.filterNot { it.role == "ADMIN" }.map {
-        EmployeeDto(it.id.toLocalId(), listOf(it.firstName, it.lastName).filter(String::isNotBlank).joinToString(" "), "-", "Сотрудник", "-")
+        EmployeeDto(LocalIdentity.employeeId(it.id), listOf(it.firstName, it.lastName).filter(String::isNotBlank).joinToString(" "), it.email, "Сотрудник", "-")
     }
 
     override suspend fun addDeal(deal: DealDto): DealDto {
@@ -379,9 +373,10 @@ object ApiCrmRepository : CrmRepository by MockCrmRepository {
         phone = phone,
         responsibleUserName = responsibleUserName
     ).toClientDto().copy(
-        position = description ?: "Менеджер",
+        position = "—",
         tags = tags
     )
 
-    private fun String.toLocalId(): Long = substringAfterLast('-').toLongOrNull() ?: 0L
+    private val localIds = mutableMapOf<String, Long>()
+    private fun String.toLocalId(): Long = localIds.getOrPut(this) { localIds.size.toLong() + 1 }
 }

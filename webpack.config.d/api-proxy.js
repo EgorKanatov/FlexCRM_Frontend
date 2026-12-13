@@ -2,11 +2,8 @@ config.devServer = config.devServer || {};
 config.devServer.proxy = [
     {
         context: ["/api"],
-        target: "https://sksnv-5-175-178-17.run.pinggy-free.link",
+        target: "http://127.0.0.1:8081",
         changeOrigin: true,
-        secure: false,
-        headers: {
-            "User-Agent": "curl/8.0"
-        }
+        cookieDomainRewrite: ""
     }
 ];

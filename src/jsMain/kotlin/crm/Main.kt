@@ -162,7 +162,7 @@ private fun renderAuthScreen(): Element {
                 textContent = if (registrationMode) "Создайте компанию и аккаунт администратора" else "Войдите в рабочее пространство"
             })
             appendChild(div("demo-notice") {
-                textContent = "Демо-вход по email: admin@flexcrm.ru, bulat@flexcrm.ru или yarik@flexcrm.ru"
+                textContent = "Локальный сервер · создайте компанию для первого входа"
             })
 
             if (registrationMode) {
@@ -205,7 +205,7 @@ private fun renderAuthScreen(): Element {
                         }
                     }.onSuccess { user ->
                         val role = UserRole.entries.firstOrNull { it.name == user.role } ?: UserRole.EMPLOYEE
-                        currentUser = User("${user.firstName} ${user.lastName}".trim(), user.email, role, user.id.substringAfterLast('-').toLongOrNull())
+                        currentUser = User("${user.firstName} ${user.lastName}".trim(), user.email, role, crm.api.LocalIdentity.employeeId(user.id))
                         registrationMode = false
                         renderApp()
                     }.onFailure { error ->

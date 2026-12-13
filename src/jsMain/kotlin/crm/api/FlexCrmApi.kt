@@ -94,7 +94,7 @@ interface FlexCrmApi {
 }
 
 object FlexCrmApiProvider {
-    val client: FlexCrmApi = LocalFlexCrmApi
+    val client: FlexCrmApi = HttpFlexCrmApi
     val repository: CrmRepository = ApiCrmRepository
 }
 

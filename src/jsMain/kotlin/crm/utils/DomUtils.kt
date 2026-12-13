@@ -16,7 +16,14 @@ fun button(text: String, cssClass: String = "", onClick: () -> Unit): HTMLButton
     (document.createElement("button") as HTMLButtonElement).apply {
         if (cssClass.isNotEmpty()) className = cssClass
         textContent = text
-        onclick = { onClick() }
+        val unavailable = crm.api.BackendCapabilities.unavailableAction(text)
+        if (unavailable != null) {
+            disabled = true
+            title = unavailable
+            setAttribute("aria-label", "$text — $unavailable")
+        } else {
+            onclick = { onClick() }
+        }
     }
 
 fun money(value: Number): String {

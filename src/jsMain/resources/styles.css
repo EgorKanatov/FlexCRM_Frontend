@@ -16,6 +16,7 @@
 }
 
 body { min-width: 320px; background: var(--canvas); color: var(--ink); }
+button:disabled { opacity: .48; cursor: not-allowed; box-shadow: none; transform: none; }
 button, input, select, textarea { font: inherit; }
 button { transition: background .16s ease, border-color .16s ease, color .16s ease, transform .16s ease, box-shadow .16s ease; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(8, 127, 114, .2); outline-offset: 2px; }

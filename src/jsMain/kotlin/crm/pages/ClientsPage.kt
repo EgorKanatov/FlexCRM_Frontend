@@ -113,15 +113,15 @@ private fun showAddClientModal(onSuccess: () -> Unit) {
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Компания" }); appendChild(companyInput) })
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Телефон" }); appendChild(phoneInput) })
             appendChild(div("form-group") { appendChild(tag("label") { textContent = "Email" }); appendChild(emailInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Статус" }); appendChild(statusSelect) })
+            appendChild(div("muted") { textContent = "С компанией создаётся клиент-компания, без компании — физическое лицо." })
 
             appendChild(div("modal-actions") {
                 appendChild(button("Отмена", "secondary") {
                     root.removeChild(modalBackdrop)
                 })
                 appendChild(button("Сохранить", "primary") {
-                    if (nameInput.value.isBlank()) {
-                        kotlinx.browser.window.alert("Заполните ФИО клиента!")
+                    if (nameInput.value.trim().split(Regex("\\s+")).size < 2) {
+                        kotlinx.browser.window.alert("Укажите имя и фамилию клиента")
                         return@button
                     }
 
@@ -136,9 +136,14 @@ private fun showAddClientModal(onSuccess: () -> Unit) {
                     )
 
                     MainScope().launch {
-                        repository.addClient(newClient)
-                        root.removeChild(modalBackdrop)
-                        onSuccess()
+                        runCatching { repository.addClient(newClient) }
+                            .onSuccess {
+                                root.removeChild(modalBackdrop)
+                                onSuccess()
+                            }
+                            .onFailure { error ->
+                                kotlinx.browser.window.alert(error.message ?: "Не удалось создать клиента")
+                            }
                     }
                 })
             })

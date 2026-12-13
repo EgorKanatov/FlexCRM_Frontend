@@ -11,9 +11,9 @@ data class ClientDto(
     val email: String,
     val status: String,
     val responsibleUser: String,
-    val position: String = "Менеджер",
-    val source: String = "Сайт",
-    val tags: List<String> = listOf("B2B", "CRM")
+    val position: String = "—",
+    val source: String = "—",
+    val tags: List<String> = emptyList()
 )
 
 @Serializable
@@ -35,14 +35,6 @@ data class ApiResponsibleDto(
     val id: String,
     val firstName: String,
     val lastName: String
-)
-
-@Serializable
-data class NoteDto(
-    val id: Long,
-    val clientId: Long,
-    val text: String,
-    val date: String
 )
 
 @Serializable

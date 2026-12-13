@@ -9,3 +9,4 @@ dist/
 out/
 .gradle-cache/
 .artifacts/
+/backend/
