@@ -1,261 +1,307 @@
 package crm.pages
 
-import crm.Page
+import crm.*
 import crm.api.*
-import crm.currentPage
-import crm.renderApp
-import crm.selectedClientId
 import crm.utils.*
 import kotlinx.browser.document
 import kotlinx.browser.window
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
-import org.w3c.dom.HTMLTextAreaElement
-
-private val repository: CrmRepository = FlexCrmApiProvider.repository
+import kotlin.js.Date
 
 fun renderProfile(): Element = div {
-    val container = div()
-
+    val profile = div()
     appendChild(div("page-head") {
-        appendChild(button("← Клиенты", "secondary") {
-            currentPage = Page.CLIENTS
-            renderApp()
-        })
-        appendChild(button("+ Создать сделку", "primary") {
-            // Можно оставить или вызвать добавление
-        })
+        appendChild(button("← Клиенты", "secondary") { returnToClients() })
     })
+    appendChild(profile)
 
-    appendChild(container)
-    container.textContent = "Загрузка профиля..."
-
-    val clientId = selectedClientId
-    if (clientId == null) {
-        container.innerHTML = ""
-        container.appendChild(div("panel") {
-            appendChild(tag("h3") { textContent = "Клиент не выбран" })
-            appendChild(button("Вернуться к списку", "primary") {
-                currentPage = Page.CLIENTS
-                renderApp()
-            })
-        })
+    val id = selectedClientId
+    if (id == null) {
+        profile.appendChild(div("panel") { textContent = "Клиент не выбран" })
         return@div
     }
-
-    MainScope().launch {
-        val client = repository.getClientById(clientId)
-        container.innerHTML = ""
-
-        if (client == null) {
-            container.appendChild(div("panel") {
-                appendChild(tag("h3") { textContent = "Клиент не найден" })
-                appendChild(button("Вернуться к списку", "primary") {
-                    currentPage = Page.CLIENTS
-                    renderApp()
-                })
-            })
-            return@launch
+    val params = mapOf("id" to id)
+    profile.textContent = "Загрузка профиля…"
+    runUi {
+        val client = try {
+            api("getClientById", params)
+        } catch (error: Throwable) {
+            profile.textContent = "Не удалось загрузить профиль клиента"
+            throw error
         }
+        profile.textContent = ""
+        val company = clientValue(client.company_name)
+        val isCompany = clientValue(client.client_type) == "COMPANY"
+        val name = clientFullName(client)
+        val title = if (isCompany) company.ifBlank { name } else name
 
-        val commentsResult = runCatching { repository.getClientComments(clientId) }
-        val comments = commentsResult.getOrDefault(emptyList())
-        commentsResult.exceptionOrNull()?.let { error ->
-            container.appendChild(div("dashboard-load-error") {
-                textContent = error.message ?: "Не удалось загрузить комментарии"
-            })
-        }
-
-        container.appendChild(div("profile-head") {
-            val initials = client.name.split(" ").let { parts ->
-                if (parts.size >= 2) "${parts[0].take(1)}${parts[1].take(1)}" else client.name.take(2)
-            }.uppercase()
-
-            appendChild(div("avatar") { textContent = initials })
+        profile.appendChild(div("profile-head") {
+            val initials = title.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
+            appendChild(div("avatar") { textContent = initials.uppercase() })
             appendChild(div {
-                appendChild(tag("h1") { textContent = client.name })
-                appendChild(div("muted") {
-                    textContent = "${client.company} · "
-                    val badgeClass = when (client.status) {
-                        "Лид" -> "badge blue"
-                        "Потенциальный" -> "badge orange"
-                        else -> "badge"
-                    }
-                    appendChild(tag("span", badgeClass) { textContent = client.status })
-                })
+                appendChild(tag("h1") { textContent = title.ifBlank { "Клиент" } })
+                appendChild(clientTypeBadge(clientValue(client.client_type)))
             })
-            appendChild(button("Редактировать", "secondary") {
-                showEditClientModal(client) {
-                    renderApp()
-                }
-            }.apply {
-                setAttribute("style", "margin-left: auto;")
+            appendChild(div {
+                setAttribute("style", "display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto;")
+                appendChild(button("Редактировать", "secondary") { openClientEditor(client) })
+                appendChild(button("Удалить клиента", "secondary") {
+                    confirmClientAction("Удалить клиента «$title»?") {
+                        api("deleteClient", params)
+                        returnToClients()
+                    }
+                })
             })
         })
-
-        container.appendChild(div("profile-grid") {
-            // Левая колонка: Контактная информация
-            appendChild(div("profile-card") {
-                appendChild(tag("h3") { textContent = "Контактная информация" })
-                appendChild(field("Имя", client.name))
-                appendChild(field("Компания", client.company))
-                appendChild(field("Телефон", client.phone))
-                appendChild(field("Email", client.email))
-                appendChild(field("Должность", client.position))
-                appendChild(field("Ответственный", client.responsibleUser))
-                appendChild(field("Источник", client.source))
-            })
-
-            // Правая колонка: Теги и комментарии
+        profile.appendChild(div("profile-grid") {
             appendChild(div {
-                // Теги
                 appendChild(div("profile-card") {
-                    setAttribute("style", "margin-bottom: 24px;")
-                    appendChild(div {
-                        setAttribute("style", "display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;")
-                        appendChild(tag("h3") { textContent = "Теги" })
-                        appendChild(button("+ Тег", "secondary") {
-                            val newTag = window.prompt("Введите название тега:")
-                            if (!newTag.isNullOrBlank() && !client.tags.contains(newTag)) {
-                                MainScope().launch {
-                                    runCatching { repository.setClientTags(client.id, client.tags + newTag.trim()) }
-                                        .onSuccess { renderApp() }
-                                        .onFailure { window.alert(it.message ?: "Не удалось сохранить тег") }
-                                }
-                            }
-                        })
-                    })
-
-                    appendChild(div("tags") {
-                        if (client.tags.isEmpty()) {
-                            appendChild(tag("span", "muted") { textContent = "Нет тегов" })
-                        } else {
-                            client.tags.forEach { tagText ->
-                                appendChild(tag("span", "tag blue") {
-                                    textContent = tagText
-                                    setAttribute("style", "cursor: pointer; margin-right: 6px;")
-                                    addEventListener("click", {
-                                        if (window.confirm("Удалить тег \"$tagText\"?")) {
-                                            MainScope().launch {
-                                                runCatching { repository.setClientTags(client.id, client.tags.filter { it != tagText }) }
-                                                    .onSuccess { renderApp() }
-                                                    .onFailure { window.alert(it.message ?: "Не удалось удалить тег") }
-                                            }
-                                        }
-                                    })
-                                })
-                            }
-                        }
-                    })
-
-
+                    appendChild(tag("h3") { textContent = "Контактная информация" })
+                    appendChild(profileField(if (isCompany) "Представитель" else "Имя и фамилия", name))
+                    appendChild(profileField("Телефон", clientValue(client.phone)))
+                    appendChild(profileField("Email", clientValue(client.email)))
+                    appendChild(profileField("Ответственный", clientValue(client.responsible_user_name)))
+                    appendChild(profileField("Описание", clientValue(client.description)))
                 })
-
-                // Комментарии
-                appendChild(div("profile-card") {
-                    appendChild(tag("h3") { textContent = "Комментарии" })
-
-                    val commentsListDiv = div()
-                    if (comments.isEmpty()) {
-                        commentsListDiv.appendChild(div("muted") { textContent = "Пока нет комментариев" })
-                    } else {
-                        comments.forEach { comment ->
-                            commentsListDiv.appendChild(div {
-                                setAttribute("style", "padding: 8px 0; border-bottom: 1px solid #f0f0f0;")
-                                appendChild(tag("p") {
-                                    setAttribute("style", "margin: 0 0 4px 0;")
-                                    appendChild(tag("strong") { textContent = "${comment.author}: " })
-                                    appendChild(tag("span") { textContent = comment.text })
-                                })
-                                appendChild(tag("span", "muted") { textContent = comment.date; setAttribute("style", "font-size: 11px;") })
-                            })
-                        }
-                    }
-                    appendChild(commentsListDiv)
-
-                    // Форма добавления комментария
-                    val commentInput = (document.createElement("input") as HTMLInputElement).apply {
-                        className = "form-control"
-                        placeholder = "Написать комментарий..."
-                        setAttribute("style", "margin-top: 12px;")
-                    }
-                    appendChild(commentInput)
-                    appendChild(button("Отправить", "primary") {
-                        val text = commentInput.value.trim()
-                        if (text.isNotBlank()) {
-                            MainScope().launch {
-                                runCatching {
-                                    repository.addComment(CommentDto(id = 0, clientId = client.id, author = "", text = text, date = ""))
-                                }.onFailure { window.alert(it.message ?: "Не удалось отправить комментарий") }
-                                renderApp()
-                            }
-                        }
-                    }.apply { setAttribute("style", "margin-top: 8px;") })
-                })
+                if (isCompany) appendChild(renderClientContacts(params))
+            })
+            appendChild(div {
+                appendChild(renderClientTags(params))
+                appendChild(renderClientComments(params))
             })
         })
     }
 }
 
-private fun field(label: String, value: String) = div("field") {
+private fun returnToClients() {
+    selectedClientId = null
+    currentPage = Page.CLIENTS
+    renderApp()
+}
+
+private fun profileField(label: String, value: String): Element = div("field") {
     appendChild(tag("span", "muted") { textContent = label })
-    appendChild(tag("strong") { textContent = value })
+    appendChild(tag("strong") {
+        textContent = value.ifBlank { "—" }
+        setAttribute("style", "white-space: pre-wrap; overflow-wrap: anywhere;")
+    })
 }
 
-private fun showEditClientModal(client: ClientDto, onSuccess: () -> Unit) {
-    val root = document.getElementById("root") ?: return
+private fun loadClientSection(list: Element, operation: String, params: Map<String, String>, show: (List<dynamic>) -> Unit) {
+    list.textContent = "Загрузка…"
+    runUi {
+        try {
+            val records = items(api(operation, params))
+            list.textContent = ""
+            show(records)
+        } catch (error: Throwable) {
+            list.textContent = "Не удалось загрузить данные"
+            throw error
+        }
+    }
+}
 
-    val nameInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.name }
-    val companyInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.company }
-    val phoneInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.phone }
-    val emailInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.email }
-    val positionInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.position }
-    val sourceInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; value = client.source }
-
-    lateinit var modalBackdrop: Element
-
-    val modal = div("modal-backdrop") {
-        modalBackdrop = this
-        appendChild(div("modal") {
-            appendChild(tag("h2") { textContent = "Редактировать клиента" })
-
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Имя *" }); appendChild(nameInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Компания" }); appendChild(companyInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Телефон" }); appendChild(phoneInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Email" }); appendChild(emailInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Должность" }); appendChild(positionInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Источник" }); appendChild(sourceInput) })
-
-            appendChild(div("modal-actions") {
-                appendChild(button("Отмена", "secondary") {
-                    root.removeChild(modalBackdrop)
-                })
-                appendChild(button("Сохранить", "primary") {
-                    if (nameInput.value.isBlank()) {
-                        window.alert("Имя не может быть пустым!")
-                        return@button
-                    }
-
-                    val updatedClient = client.copy(
-                        name = nameInput.value,
-                        company = companyInput.value,
-                        phone = phoneInput.value,
-                        email = emailInput.value,
-                        position = positionInput.value,
-                        source = sourceInput.value
-                    )
-
-                    MainScope().launch {
-                        repository.updateClient(updatedClient)
-                        root.removeChild(modalBackdrop)
-                        onSuccess()
-                    }
+private fun renderClientContacts(params: Map<String, String>): Element = div("profile-card") {
+    appendChild(profileSectionHead("Контакты") {
+        appendChild(button("+ Контакт", "secondary") { openContactEditor(params) })
+    })
+    val list = div()
+    appendChild(list)
+    loadClientSection(list, "getClientContacts", params) { contacts ->
+        if (contacts.isEmpty()) list.appendChild(div("muted") { textContent = "Нет контактов" })
+        contacts.forEach { contact ->
+            val name = clientFullName(contact)
+            val contactParams = params + ("contact_id" to clientValue(contact.id))
+            list.appendChild(div("field") {
+                setAttribute("style", "margin: 12px 0;")
+                appendChild(tag("strong") { textContent = name })
+                if (contact.is_primary == true) {
+                    appendChild(tag("span", "badge blue") { textContent = "Основной контакт" })
+                }
+                listOf(clientValue(contact.position), clientValue(contact.phone), clientValue(contact.email))
+                    .filter { it.isNotBlank() }
+                    .forEach { value -> appendChild(div("muted") { textContent = value }) }
+                appendChild(div {
+                    appendChild(button("Редактировать", "link-btn") { openContactEditor(params, contact) })
+                    appendChild(button("Удалить", "link-btn") {
+                        confirmClientAction("Удалить контакт «$name»?") {
+                            api("deleteClientContacts", contactParams)
+                            renderApp()
+                        }
+                    })
                 })
             })
+        }
+    }
+}
+
+private fun openContactEditor(params: Map<String, String>, contact: dynamic = null) {
+    val contactId = clientValue(contact?.id)
+    val first = clientInput(clientValue(contact?.first_name), 100).apply { required = true }
+    val last = clientInput(clientValue(contact?.last_name), 100)
+    val position = clientInput(clientValue(contact?.position), 150)
+    val email = clientInput(clientValue(contact?.email), 255, type = "email")
+    val phone = clientInput(clientValue(contact?.phone), 50, type = "tel")
+    val primary = profileCheckbox(contact?.is_primary == true)
+    last.required = primary.checked
+    primary.onchange = { last.required = primary.checked }
+    clientModal(if (contactId.isBlank()) "Новый контакт" else "Редактировать контакт", {
+        appendChild(clientFormField("Имя", first))
+        appendChild(clientFormField("Фамилия", last))
+        appendChild(clientFormField("Должность", position))
+        appendChild(clientFormField("Телефон", phone))
+        appendChild(clientFormField("Email", email))
+        appendChild(profileCheckboxLabel("Основной контакт", primary))
+    }) {
+        val firstName = first.value.trim()
+        val lastName = last.value.trim()
+        require(firstName.isNotEmpty()) { "Укажите имя контакта" }
+        require(!primary.checked || lastName.isNotEmpty()) { "Укажите фамилию основного контакта" }
+        val body = obj(
+            "first_name" to firstName,
+            "last_name" to lastName.ifBlank { null },
+            "position" to position.value.trim().ifBlank { null },
+            "email" to email.value.trim().ifBlank { null },
+            "phone" to phone.value.trim().ifBlank { null },
+            "is_primary" to primary.checked
+        )
+        if (contactId.isBlank()) {
+            api("createClientContacts", params, body)
+        } else {
+            api("updateClientContacts", params + ("contact_id" to contactId), body)
+        }
+        renderApp()
+    }
+}
+
+private fun renderClientComments(params: Map<String, String>): Element = div("profile-card") {
+    appendChild(tag("h3") { textContent = "Комментарии" })
+    val list = div()
+    appendChild(list)
+    loadClientSection(list, "getClientComments", params) { comments ->
+        if (comments.isEmpty()) list.appendChild(div("muted") { textContent = "Пока нет комментариев" })
+        comments.forEach { comment ->
+            val commentParams = params + ("comment_id" to clientValue(comment.id))
+            list.appendChild(div {
+                setAttribute("style", "padding: 8px 0; border-bottom: 1px solid #f0f0f0;")
+                appendChild(tag("strong") { textContent = clientValue(comment.author_name) })
+                appendChild(tag("p") {
+                    textContent = clientValue(comment.text)
+                    setAttribute("style", "margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere;")
+                })
+                appendChild(tag("span", "muted") {
+                    textContent = clientValue(comment.created_at).takeIf { it.isNotBlank() }?.let { Date(it).toLocaleString() }
+                })
+                appendChild(div {
+                    appendChild(button("Редактировать", "link-btn") {
+                        val input = clientTextArea(clientValue(comment.text), 10000).apply { required = true }
+                        clientModal("Редактировать комментарий", {
+                            appendChild(clientFormField("Комментарий", input))
+                        }) {
+                            val value = input.value.trim()
+                            require(value.isNotEmpty()) { "Введите текст комментария" }
+                            api("updateClientComments", commentParams, obj("text" to value))
+                            renderApp()
+                        }
+                    })
+                    appendChild(button("Удалить", "link-btn") {
+                        confirmClientAction("Удалить комментарий?") {
+                            api("deleteClientComments", commentParams)
+                            renderApp()
+                        }
+                    })
+                })
+            })
+        }
+    }
+    val input = clientTextArea("", 10000).apply { placeholder = "Написать комментарий…" }
+    appendChild(div {
+        setAttribute("style", "margin-top: 12px;")
+        appendChild(clientFormField("Новый комментарий", input))
+        val submit = button("Отправить", "primary") {}
+        submit.onclick = {
+            val value = input.value.trim()
+            if (value.isNotEmpty() && !submit.disabled) {
+                submit.disabled = true
+                runUi {
+                    try {
+                        api("createClientComments", params, obj("text" to value))
+                        renderApp()
+                    } finally {
+                        submit.disabled = false
+                    }
+                }
+            }
+        }
+        appendChild(submit)
+    })
+}
+
+private fun renderClientTags(params: Map<String, String>): Element = div("profile-card") {
+    appendChild(profileSectionHead("Теги") {
+        appendChild(button("Изменить теги", "secondary") { openTagsEditor(params) })
+        appendChild(button("+ Создать тег", "secondary") {
+            val name = clientInput("", 100).apply { required = true }
+            clientModal("Новый тег компании", { appendChild(clientFormField("Название тега", name)) }) {
+                val value = name.value.trim()
+                require(value.isNotEmpty()) { "Введите название тега" }
+                api("createCompanyTag", body = obj("name" to value))
+                openTagsEditor(params)
+            }
         })
+    })
+    val list = div("tags")
+    appendChild(list)
+    loadClientSection(list, "getClientTags", params) { tags ->
+        if (tags.isEmpty()) list.appendChild(tag("span", "muted") { textContent = "Нет тегов" })
+        tags.forEach { item ->
+            list.appendChild(tag("span", "tag blue") { textContent = clientValue(item.name) })
+        }
+    }
+}
+
+private fun openTagsEditor(params: Map<String, String>) {
+    runUi {
+        val companyTags = items(api("getCompanyTags"))
+        val assigned = items(api("getClientTags", params)).map { item -> clientValue(item.id) }.toSet()
+        val choices = companyTags.map { item ->
+            val id = clientValue(item.id)
+            Triple(id, clientValue(item.name), profileCheckbox(id in assigned))
+        }
+        clientModal("Теги клиента", {
+            if (choices.isEmpty()) appendChild(div("muted") { textContent = "В компании пока нет тегов" })
+            choices.forEach { (_, label, checkbox) -> appendChild(profileCheckboxLabel(label, checkbox)) }
+        }) {
+            val ids = choices.filter { it.third.checked }.map { it.first }
+            require(ids.size <= 100) { "Можно выбрать не более 100 тегов" }
+            api("setClientTags", params, obj("tag_ids" to ids.toTypedArray()))
+            renderApp()
+        }
+    }
+}
+
+private fun profileSectionHead(title: String, actions: Element.() -> Unit): Element = div {
+    setAttribute("style", "display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px;")
+    appendChild(tag("h3") { textContent = title })
+    appendChild(div {
+        setAttribute("style", "display: flex; flex-wrap: wrap; gap: 6px;")
+        actions()
+    })
+}
+
+private fun profileCheckbox(selected: Boolean): HTMLInputElement =
+    (document.createElement("input") as HTMLInputElement).apply {
+        type = "checkbox"
+        checked = selected
     }
 
-    root.appendChild(modal)
+private fun profileCheckboxLabel(label: String, checkbox: HTMLInputElement): Element = tag("label") {
+    setAttribute("style", "display: flex; align-items: center; gap: 8px; margin: 8px 0;")
+    appendChild(checkbox)
+    appendChild(tag("span") { textContent = label })
+}
+
+private fun confirmClientAction(message: String, action: suspend () -> Unit) {
+    if (window.confirm(message)) runUi(action)
 }

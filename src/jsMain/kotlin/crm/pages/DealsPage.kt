@@ -1,313 +1,375 @@
 package crm.pages
 
-import crm.api.CrmRepository
-import crm.api.DealDto
-import crm.api.ApiCreateDealRequest
-import crm.api.FlexCrmApiProvider
-import crm.renderApp
+import crm.*
+import crm.api.*
 import crm.utils.*
 import kotlinx.browser.document
 import kotlinx.browser.window
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.w3c.dom.DragEvent
 import org.w3c.dom.Element
+import org.w3c.dom.HTMLButtonElement
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 import org.w3c.dom.HTMLTextAreaElement
+import kotlin.js.Date
 
-private val repository: CrmRepository = FlexCrmApiProvider.repository
+private var selectedDealsPipeline: String? = null
+
+internal fun clearDealSelection() { selectedDealsPipeline = null }
 
 fun renderDeals(): Element = div {
-    val kanbanContainer = div()
-
+    val board = div { textContent = "Загрузка сделок…" }
+    val controls = div {
+        setAttribute("style", "display: flex; flex-wrap: wrap; gap: 10px; align-items: center;")
+    }
     appendChild(div("page-head") {
-        appendChild(div {
-            appendChild(tag("h1") { textContent = "Сделки" })
-            appendChild(div("muted") { textContent = "Управление продажами в формате воронки" })
-        })
-        appendChild(div {
-            setAttribute("style", "display: flex; gap: 10px;")
-
-            appendChild(button("+ Добавить стадию", "secondary") {
-                val newStage = window.prompt("Введите название новой стадии воронки:")
-                if (!newStage.isNullOrBlank()) {
-                    MainScope().launch {
-                        repository.addFunnelStage(newStage.trim())
-                        renderApp()
-                    }
-                }
-            })
-
-            appendChild(button("+ Добавить сделку", "primary") {
-                MainScope().launch {
-                    runCatching { showAddDealModal(initialStage = null) { renderApp() } }
-                        .onFailure { error -> window.alert(error.message ?: "Не удалось подготовить форму сделки") }
-                }
-            })
-        })
+        appendChild(tag("h1") { textContent = "Сделки" })
+        appendChild(controls)
     })
+    if(isAdmin) controls.appendChild(button("+ Создать воронку","secondary") {
+        currentPage=Page.FUNNELS;renderApp();openNewFunnel()
+    })
+    appendChild(board)
 
-    appendChild(kanbanContainer)
-    kanbanContainer.textContent = "Загрузка сделок..."
-
-    MainScope().launch {
-        runCatching {
-            val currentStages = repository.getFunnelStages()
-            val deals = repository.getDeals()
-            kanbanContainer.innerHTML = ""
-
-            if (currentStages.isEmpty()) {
-                kanbanContainer.appendChild(div("panel") {
-                    setAttribute("style", "text-align: center; padding: 40px;")
-                    appendChild(tag("h3") { textContent = "Воронка пуста" })
-                    appendChild(div("muted") { textContent = "Добавьте первую стадию для отображения сделок." })
-                    appendChild(button("+ Добавить стадию", "primary") {
-                        val newStage = window.prompt("Введите название первой стадии:")
-                        if (!newStage.isNullOrBlank()) {
-                            MainScope().launch {
-                                repository.addFunnelStage(newStage.trim())
-                                renderApp()
-                            }
-                        }
-                    }.apply { setAttribute("style", "margin-top: 16px;") })
+    runUi {
+        val pipelines = try {
+            val response = api("getDealsBoard")
+            items(response.pipelines)
+        } catch (error: Throwable) {
+            board.textContent = "Не удалось загрузить сделки"
+            throw error
+        }
+        board.innerHTML = ""
+        if (pipelines.isEmpty()) {
+            board.appendChild(div("panel") {
+                appendChild(tag("h3") { textContent = "Нет активных воронок" })
+                if (isAdmin) appendChild(button("Настроить воронки", "primary") {
+                    currentPage = Page.FUNNELS
+                    renderApp()
                 })
-                return@runCatching
+            })
+            return@runUi
+        }
+
+        val pipelineSelect = dealSelect(pipelines.map { (it.id as String) to (it.name as String) })
+        selectedDealsPipeline?.let { savedId ->
+            if (pipelines.any { it.id == savedId }) pipelineSelect.value = savedId
+        }
+        pipelineSelect.setAttribute("aria-label", "Воронка")
+        val add = button("+ Добавить сделку", "primary") {
+            runUi { openDealForm(pipelines, pipelineSelect.value) }
+        }
+        controls.appendChild(pipelineSelect)
+        controls.appendChild(add)
+
+        fun drawPipeline() {
+            val pipelineId = pipelineSelect.value
+            selectedDealsPipeline = pipelineId
+            val pipeline = pipelines.first { it.id == pipelineId }
+            val stages = items(pipeline.stages)
+            add.disabled = stages.isEmpty()
+            board.innerHTML = ""
+            if (stages.isEmpty()) {
+                board.appendChild(div("panel") {
+                    appendChild(tag("h3") { textContent = "В этой воронке пока нет стадий" })
+                    if(isAdmin) appendChild(button("Добавить стадию", "primary") { currentPage=Page.FUNNELS;renderApp();openStageForPipeline(pipelineId) })
+                })
+                return
             }
-
-            kanbanContainer.appendChild(div("kanban") {
-                currentStages.forEachIndexed { stageIndex, stage ->
-                    val stageDeals = deals.filter { it.stage == stage }
-                    val totalAmount = stageDeals.sumOf { it.amount }
-
-                    val col = div("kanban-col") {
+            board.appendChild(div("kanban") {
+                stages.forEachIndexed { index, stage ->
+                    val stageId = stage.id as String
+                    val deals = items(stage.deals)
+                    val column = div("kanban-col") {
                         appendChild(div("col-header") {
-                            appendChild(div("col-title") { textContent = stage })
-                            appendChild(button("✕", "col-delete-btn") {
-                                if (window.confirm("Удалить стадию \"$stage\"?")) {
-                                    MainScope().launch {
-                                        repository.deleteFunnelStage(stage)
-                                        renderApp()
-                                    }
-                                }
-                            }.apply { title = "Удалить стадию" })
+                            appendChild(div("col-title") { textContent = stage.name as String })
                         })
-
-                        appendChild(div("col-meta") { textContent = "${stageDeals.size} · ${money(totalAmount)}" })
-                        stageDeals.forEach { deal -> appendChild(renderDealCard(deal, stageIndex, currentStages)) }
+                        val totals = deals.filter { it.amount != null }.groupBy { it.currency as String }
+                            .map { (currency, group) -> dealAmount(group.sumOf { it.amount as Double }, currency) }
+                        appendChild(div("col-meta") {
+                            textContent = (listOf("Сделок: ${deals.size}") + totals).joinToString(" · ")
+                        })
+                        deals.forEach { deal ->
+                            appendChild(renderDealCard(deal, pipelineId, stages, index, pipelines))
+                        }
                         appendChild(button("+ Добавить сделку", "secondary") {
-                            MainScope().launch {
-                                runCatching { showAddDealModal(initialStage = stage) { renderApp() } }
-                                    .onFailure { error -> window.alert(error.message ?: "Не удалось подготовить форму сделки") }
-                            }
+                            runUi { openDealForm(pipelines, pipelineId, stageId) }
                         }.apply { setAttribute("style", "width: 100%; margin-top: 6px;") })
                     }
-
-                    col.addEventListener("dragover", { e ->
-                        e.preventDefault()
-                        col.classList.add("drag-over")
+                    column.addEventListener("dragover", { event ->
+                        event.preventDefault()
+                        column.classList.add("drag-over")
                     })
-                    col.addEventListener("dragleave", { _ -> col.classList.remove("drag-over") })
-                    col.addEventListener("drop", { e ->
-                        e.preventDefault()
-                        col.classList.remove("drag-over")
-                        val dragEvent = e.unsafeCast<DragEvent>()
-                        val dealId = dragEvent.dataTransfer?.getData("text/plain")?.toLongOrNull()
-                        if (dealId != null) {
-                            MainScope().launch {
-                                repository.updateDealStage(dealId, stage)
-                                renderApp()
-                            }
+                    column.addEventListener("dragleave", { column.classList.remove("drag-over") })
+                    column.addEventListener("drop", { event ->
+                        event.preventDefault()
+                        column.classList.remove("drag-over")
+                        val data = event.unsafeCast<DragEvent>().dataTransfer?.getData("text/plain").orEmpty()
+                        val (sourceId, dealId) = data.split('|', limit = 2).let {
+                            it.getOrElse(0) { "" } to it.getOrElse(1) { "" }
+                        }
+                        if (sourceId != stageId && stages.any { source ->
+                                source.id == sourceId && items(source.deals).any { it.id == dealId }
+                            }) {
+                            moveDeal(dealId, stageId)
                         }
                     })
-                    appendChild(col)
+                    appendChild(column)
                 }
             })
-        }.onFailure { error -> kanbanContainer.textContent = error.message ?: "Не удалось загрузить сделки" }
+        }
+
+        pipelineSelect.addEventListener("change", { drawPipeline() })
+        drawPipeline()
     }
 }
 
-private fun renderDealCard(deal: DealDto, stageIndex: Int, stages: List<String>): Element = div("deal-card") {
+private fun renderDealCard(
+    deal: dynamic,
+    pipelineId: String,
+    stages: List<dynamic>,
+    stageIndex: Int,
+    pipelines: List<dynamic>
+): Element = div("deal-card") {
+    val id = deal.id as String
+    val title = deal.title as String
+    val stageId = stages[stageIndex].id as String
     setAttribute("draggable", "true")
-
-    addEventListener("dragstart", { e ->
-        val dragEvent = e.unsafeCast<DragEvent>()
-        dragEvent.dataTransfer?.setData("text/plain", deal.id.toString())
+    addEventListener("dragstart", { event ->
+        event.unsafeCast<DragEvent>().dataTransfer?.setData("text/plain", "$stageId|$id")
     })
-
-    appendChild(tag("strong") { textContent = deal.title })
-    appendChild(div("deal-meta") { textContent = deal.company })
-    appendChild(div { textContent = money(deal.amount) })
+    appendChild(tag("strong") { textContent = title })
+    appendChild(div("deal-meta") { textContent = dealClientName(deal.client) })
+    appendChild(div {
+        textContent = (deal.amount as? Double)?.let { dealAmount(it, deal.currency as String) } ?: "Без суммы"
+    })
+    val responsible = deal.responsible_user_name as? String
+    val closeDate = deal.expected_close_at as? String
     appendChild(div("deal-meta") {
-        appendChild(tag("span") { textContent = "👤 ${deal.responsibleUser}" })
-        appendChild(tag("br"))
-        appendChild(tag("span") { textContent = "📅 ${deal.date}" })
-    })
-
-    appendChild(div("deal-card-footer") {
-        val actionsLeft = div("card-actions") {
-            if (stageIndex > 0) {
-                val prevStage = stages[stageIndex - 1]
-                appendChild(button("←", "card-btn") {
-                    MainScope().launch {
-                        repository.updateDealStage(deal.id, prevStage)
-                        renderApp()
-                    }
-                }.apply { title = "Переместить в \"$prevStage\"" })
-            }
-            if (stageIndex < stages.size - 1) {
-                val nextStage = stages[stageIndex + 1]
-                appendChild(button("→", "card-btn") {
-                    MainScope().launch {
-                        repository.updateDealStage(deal.id, nextStage)
-                        renderApp()
-                    }
-                }.apply { title = "Переместить в \"$nextStage\"" })
-            }
+        appendChild(tag("span") { textContent = responsible ?: "Ответственный не назначен" })
+        if (closeDate != null) {
+            appendChild(tag("br"))
+            appendChild(tag("span") { textContent = "Закрытие: ${Date(closeDate).toLocaleDateString()}" })
         }
-
-        val actionsRight = div("card-actions") {
+    })
+    appendChild(div("deal-card-footer") {
+        appendChild(div("card-actions") {
+            listOf(-1 to "←", 1 to "→").forEach { (delta, arrow) ->
+                val stage = stages.getOrNull(stageIndex + delta)
+                if (stage != null) {
+                    appendChild(button(arrow, "card-btn") {
+                        moveDeal(id, stage.id as String)
+                    }.apply { this.title = "Переместить в «${stage.name}»" })
+                }
+            }
+        })
+        appendChild(div("card-actions") {
+            appendChild(button("✎", "card-btn") {
+                runUi { openDealForm(pipelines, pipelineId, stageId, deal) }
+            }.apply { this.title = "Редактировать сделку" })
             appendChild(button("🗑️", "card-btn danger") {
-                if (window.confirm("Удалить сделку \"${deal.title}\"?")) {
-                    MainScope().launch {
-                        repository.deleteDeal(deal.id)
+                if (window.confirm("Удалить сделку «$title»?")) {
+                    runUi {
+                        api("deleteDeal", mapOf("id" to id))
                         renderApp()
                     }
                 }
-            }.apply { title = "Удалить сделку" })
-        }
-
-        appendChild(actionsLeft)
-        appendChild(actionsRight)
+            }.apply { this.title = "Удалить сделку" })
+        })
     })
 }
 
-// Модальное окно создания сделки
-private suspend fun showAddDealModal(initialStage: String?, onSuccess: () -> Unit) {
-    val root = document.getElementById("root") ?: return
-    val api = FlexCrmApiProvider.client
-    val clients = api.getClients().body
-    val users = api.getUsers().body
-    val pipelines = api.getPipelines().body
-    if (clients.isEmpty() || users.isEmpty() || pipelines.isEmpty()) error("Для создания сделки нужны клиенты, сотрудники и воронка")
+private fun moveDeal(dealId: String, stageId: String) {
+    runUi {
+        api("moveDealStage", mapOf("id" to dealId), obj("stage_id" to stageId))
+        renderApp()
+    }
+}
 
-    val clientSelect = (document.createElement("select") as HTMLSelectElement).apply {
-        className = "form-control"
-        clients.forEach { client ->
-            val option = document.createElement("option")
-            option.textContent = client.companyName ?: "${client.firstName} ${client.lastName}".trim()
-            option.setAttribute("value", client.id)
-            appendChild(option)
-        }
+private suspend fun openDealForm(pipelines: List<dynamic>, pipelineId: String, stageId: String? = null, deal: dynamic = null) {
+    val root = document.getElementById("root") ?: return
+    val currentPageContent = root.firstChild
+    val clients = items(api("getClients"))
+    val users = items(api("getUserOptions"))
+    if (root.firstChild != currentPageContent) return
+
+    val editing = deal != null
+    if (!editing && (clients.isEmpty() || users.isEmpty())) {
+        error("Для создания сделки нужен клиент и активный ответственный сотрудник")
     }
-    val ownerSelect = (document.createElement("select") as HTMLSelectElement).apply {
-        className = "form-control"
-        users.forEach { user ->
-            val option = document.createElement("option")
-            option.textContent = "${user.firstName} ${user.lastName}".trim()
-            option.setAttribute("value", user.id)
-            appendChild(option)
-        }
+
+    val clientOptions = clients.map { (it.id as String) to dealClientName(it) }.toMutableList()
+    val currentClient: dynamic = if (editing) deal.client else null
+    if (currentClient != null && clientOptions.none { it.first == currentClient.id }) {
+        clientOptions.add((currentClient.id as String) to dealClientName(currentClient))
     }
-    val pipelineSelect = (document.createElement("select") as HTMLSelectElement).apply {
-        className = "form-control"
-        pipelines.forEach { pipeline ->
-            val option = document.createElement("option")
-            option.textContent = pipeline.name
-            option.setAttribute("value", pipeline.id)
-            appendChild(option)
-        }
+    val clientSelect = dealSelect(clientOptions)
+    if (currentClient != null) clientSelect.value = currentClient.id as String
+
+    val preserveOwner = "preserve"
+    val ownerOptions = mutableListOf<Pair<String, String>>()
+    if (editing) {
+        val ownerName = deal.responsible_user_name as? String
+        ownerOptions.add(preserveOwner to (ownerName?.let { "$it (текущий)" } ?: "Без изменений"))
+        ownerOptions.add("" to "Без ответственного")
     }
-    val stageSelect = (document.createElement("select") as HTMLSelectElement).apply { className = "form-control" }
-    suspend fun reloadStages(selectedName: String? = null) {
-        val stages = api.getPipelineStages(pipelineSelect.value).body
+    ownerOptions.addAll(users.map { (it.id as String) to dealPersonName(it) })
+    val ownerSelect = dealSelect(ownerOptions)
+    val pipelineSelect = dealSelect(pipelines.map { (it.id as String) to (it.name as String) })
+    pipelineSelect.value = pipelineId
+    val stageSelect = dealSelect(emptyList())
+    fun updateStages() {
+        val pipeline = pipelines.first { it.id == pipelineSelect.value }
         stageSelect.innerHTML = ""
-        stages.forEach { stage ->
-            val option = document.createElement("option")
-            option.textContent = stage.name
-            option.setAttribute("value", stage.id)
-            stageSelect.appendChild(option)
-        }
-        if (selectedName != null) {
-            stages.firstOrNull { it.name == selectedName }?.let { stageSelect.value = it.id }
+        items(pipeline.stages).forEach { stage ->
+            stageSelect.appendChild(dealOption(stage.id as String, stage.name as String))
         }
     }
-    reloadStages(initialStage)
-    pipelineSelect.addEventListener("change", {
-        MainScope().launch {
-            runCatching { reloadStages() }
-                .onFailure { error -> window.alert(error.message ?: "Не удалось загрузить стадии") }
-        }
-    })
-    val titleInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "Например, поставка оборудования"
-    }
-    val amountInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "100000"
-        type = "number"
+    updateStages()
+    if (stageId != null) stageSelect.value = stageId
+    pipelineSelect.addEventListener("change", { updateStages() })
+
+    val titleInput = dealInput(value = if (editing) deal.title as String else "").apply { maxLength = 255 }
+    val amountInput = dealInput("number", if (editing) (deal.amount as? Double)?.toString().orEmpty() else "").apply {
         min = "0"
+        max = "9999999999999.99"
         step = "0.01"
     }
-    val descriptionInput = (document.createElement("textarea") as HTMLTextAreaElement).apply {
+    val currencyInput = dealInput(value = if (editing) deal.currency as String else "RUB").apply {
+        maxLength = 3
+        setAttribute("autocapitalize", "characters")
+    }
+    val description = (document.createElement("textarea") as HTMLTextAreaElement).apply {
         className = "form-control"
-        placeholder = "Дополнительная информация"
         rows = 3
+        if (editing) value = (deal.description as? String).orEmpty()
     }
-    val expectedCloseInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        type = "datetime-local"
-    }
+    val initialClose = if (editing) (deal.expected_close_at as? String)?.let(::dealLocalDate).orEmpty() else ""
+    val closeInput = dealInput("datetime-local", initialClose)
+    val backdrop = div("modal-backdrop")
+    backdrop.appendChild(div("modal") {
+        setAttribute("role", "dialog")
+        setAttribute("aria-modal", "true")
+        appendChild(tag("h2") { textContent = if (editing) "Редактировать сделку" else "Новая сделка" })
+        appendChild(dealField("Название сделки", titleInput))
+        appendChild(dealField("Клиент", clientSelect))
+        appendChild(dealField("Сумма", amountInput))
+        appendChild(dealField("Валюта", currencyInput))
+        appendChild(dealField("Ответственный", ownerSelect))
+        if (!editing) {
+            appendChild(dealField("Воронка", pipelineSelect))
+            appendChild(dealField("Стадия", stageSelect))
+        }
+        appendChild(dealField("Описание", description))
+        appendChild(dealField("Ожидаемая дата закрытия", closeInput))
 
-    lateinit var modalBackdrop: Element
+        appendChild(div("modal-actions") {
+            val cancel = button("Отмена", "secondary") { backdrop.parentNode?.removeChild(backdrop) }
+            lateinit var save: HTMLButtonElement
+            save = button("Сохранить", "primary") {
+                val title = titleInput.value.trim()
+                val amount = amountInput.value.toDoubleOrNull()
+                val currency = currencyInput.value.trim().uppercase()
+                if (title.isBlank() || clientSelect.value.isBlank() || !currency.matches(Regex("[A-Z]{3}"))) {
+                    window.alert("Укажите название сделки, клиента и трёхбуквенный код валюты")
+                    return@button
+                }
+                if ((!editing && amount == null) || !amountInput.checkValidity()) {
+                    window.alert("Укажите неотрицательную сумму с точностью до двух знаков после запятой")
+                    return@button
+                }
+                if (!editing && (stageSelect.value.isBlank() || ownerSelect.value.isBlank())) {
+                    window.alert("Выберите стадию и ответственного")
+                    return@button
+                }
 
-    val modal = div("modal-backdrop") {
-        modalBackdrop = this
-        appendChild(div("modal") {
-            appendChild(tag("h2") { textContent = "Новая сделка" })
+                val fields = mutableListOf<Pair<String, Any?>>()
+                if (!editing || titleInput.value != deal.title) fields.add("title" to title)
+                if (!editing || clientSelect.value != deal.client.id) fields.add("client_id" to clientSelect.value)
+                if (!editing || amount != (deal.amount as? Double)) fields.add("amount" to amount)
+                if (!editing || currency != deal.currency) fields.add("currency" to currency)
+                if (!editing || description.value != (deal.description as? String).orEmpty()) {
+                    fields.add("description" to description.value.trim().ifEmpty { null })
+                }
+                if (!editing || closeInput.value != initialClose) {
+                    fields.add("expected_close_at" to closeInput.value.takeIf { it.isNotBlank() }?.let { Date(it).toISOString() })
+                }
+                if (ownerSelect.value != preserveOwner) {
+                    fields.add("responsible_user_id" to ownerSelect.value.ifEmpty { null })
+                }
+                if (!editing) {
+                    fields.add("pipeline_id" to pipelineSelect.value)
+                    fields.add("stage_id" to stageSelect.value)
+                }
+                if (fields.isEmpty()) {
+                    backdrop.parentNode?.removeChild(backdrop)
+                    return@button
+                }
 
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Название сделки *" }); appendChild(titleInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Клиент *" }); appendChild(clientSelect) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Сумма (₽) *" }); appendChild(amountInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Ответственный *" }); appendChild(ownerSelect) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Воронка *" }); appendChild(pipelineSelect) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Стадия *" }); appendChild(stageSelect) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Описание" }); appendChild(descriptionInput) })
-            appendChild(div("form-group") { appendChild(tag("label") { textContent = "Ожидаемая дата закрытия" }); appendChild(expectedCloseInput) })
-
-            appendChild(div("modal-actions") {
-                appendChild(button("Отмена", "secondary") {
-                    root.removeChild(modalBackdrop)
-                })
-                appendChild(button("Сохранить", "primary") {
-                    val amount = amountInput.value.toDoubleOrNull()
-                    if (titleInput.value.isBlank() || amount == null || amount < 0) {
-                        window.alert("Укажите название сделки и неотрицательную сумму")
-                        return@button
+                save.disabled = true
+                cancel.disabled = true
+                runUi {
+                    try {
+                        val body = obj(*fields.toTypedArray())
+                        if (editing) {
+                            api("updateDeal", mapOf("id" to (deal.id as String)), body)
+                        } else {
+                            api("createDeal", body = body)
+                            selectedDealsPipeline = pipelineSelect.value
+                        }
+                        renderApp()
+                    } finally {
+                        save.disabled = false
+                        cancel.disabled = false
                     }
-
-                    MainScope().launch {
-                        runCatching {
-                            api.createDeal(ApiCreateDealRequest(
-                                title = titleInput.value.trim(),
-                                clientId = clientSelect.value,
-                                responsibleUserId = ownerSelect.value,
-                                pipelineId = pipelineSelect.value,
-                                stageId = stageSelect.value,
-                                amount = amount,
-                                description = descriptionInput.value.trim().ifBlank { null },
-                                expectedCloseAt = expectedCloseInput.value.takeIf { it.isNotBlank() }?.let { "$it:00Z" }
-                            ))
-                        }.onSuccess {
-                            root.removeChild(modalBackdrop)
-                            onSuccess()
-                        }.onFailure { error -> window.alert(error.message ?: "Не удалось создать сделку") }
-                    }
-                })
-            })
+                }
+            }
+            appendChild(cancel)
+            appendChild(save)
         })
+    })
+    root.appendChild(backdrop)
+    titleInput.focus()
+}
+
+private fun dealClientName(client: dynamic): String =
+    (client.company_name as? String)?.takeIf { client.client_type == "COMPANY" && it.isNotBlank() }
+        ?: dealPersonName(client)
+
+private fun dealPersonName(person: dynamic): String =
+    listOfNotNull(person.first_name as? String, person.last_name as? String)
+        .joinToString(" ").trim().ifEmpty { person.id as String }
+
+private fun dealAmount(amount: Double, currency: String): String =
+    if (currency == "RUB") money(amount) else "${money(amount).removeSuffix(" ₽")} $currency"
+
+private fun dealInput(type: String = "text", value: String = ""): HTMLInputElement =
+    (document.createElement("input") as HTMLInputElement).apply {
+        className = "form-control"
+        this.type = type
+        this.value = value
     }
 
-    root.appendChild(modal)
+private fun dealField(label: String, field: Element): Element = div("form-group") {
+    appendChild(tag("label") {
+        appendChild(tag("span") { textContent = label })
+        appendChild(field)
+    })
+}
+
+private fun dealSelect(options: List<Pair<String, String>>): HTMLSelectElement =
+    (document.createElement("select") as HTMLSelectElement).apply {
+        className = "form-control"
+        options.forEach { (id, name) -> appendChild(dealOption(id, name)) }
+    }
+
+private fun dealOption(id: String, name: String): Element = tag("option") {
+    setAttribute("value", id)
+    textContent = name
+}
+
+private fun dealLocalDate(value: String): String {
+    val date = Date(value)
+    fun two(value: Int) = value.toString().padStart(2, '0')
+    return "${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}"
 }

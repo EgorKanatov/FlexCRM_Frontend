@@ -1,6 +1,7 @@
 package crm.api
 
-import kotlinx.coroutines.delay
+import crm.*
+import kotlinx.browser.window
 
 interface CrmRepository {
     suspend fun getClients(): List<ClientDto>
@@ -39,344 +40,176 @@ data class DashboardStatsDto(
     val tasksTodayCount: Int
 )
 
-object MockCrmRepository : CrmRepository {
-    override suspend fun setClientTags(clientId: Long, tags: List<String>) {
-        getClientById(clientId)?.let { updateClient(it.copy(tags = tags)) }
+object ApiCrmRepository : CrmRepository {
+    var activePipelineId: String?
+        get() = window.sessionStorage.getItem("crm-pipeline")
+        set(value) { if(value==null) window.sessionStorage.removeItem("crm-pipeline") else window.sessionStorage.setItem("crm-pipeline",value) }
+    private var stageIds = emptyList<String>()
+    private var stagePipelines = emptyList<String>()
+    fun stagePipelineAt(index: Int): String = stagePipelines.getOrNull(index) ?: error("Воронка не найдена")
+    fun stageIdAt(index: Int): String = stageIds.getOrNull(index) ?: error("Стадия не найдена")
+    fun clear() { activePipelineId = null; stageIds = emptyList(); stagePipelines = emptyList() }
+    private fun txt(value: dynamic) = value as? String ?: ""
+    private fun client(v: dynamic): ClientDto {
+        val id=LocalIdentity.employeeId(txt(v.id))
+        val result=ClientDto(id,listOf(txt(v.first_name),txt(v.last_name)).filter(String::isNotBlank).joinToString(" "),
+            v.company_name as? String ?: "Частное лицо",v.phone as? String ?: "—",v.email as? String ?: "—",
+            if(v.client_type=="COMPANY") "Компания" else "Физ. лицо",v.responsible_user_name as? String ?: "—",
+            tags=items(v.tags).map { it as String },backendId=txt(v.id),description=txt(v.description),clientType=txt(v.client_type))
+        return result
     }
-    private val mockClients = mutableListOf(
-        ClientDto(1, "Иван Петров", "ООО Альфа", "+7 912 345-67-89", "ivan@alfa.ru", "Активный", "Булат", "Генеральный директор", "Сайт", listOf("B2B", "CRM", "Приоритетный")),
-        ClientDto(2, "Анна Смирнова", "ИП Смирнова", "+7 987 654-32-10", "anna@mail.ru", "Лид", "Егор", "ИП", "Рекомендация", listOf("VIP")),
-        ClientDto(3, "Дмитрий Козлов", "TechSoft", "+7 900 111-22-33", "dk@techsoft.ru", "Активный", "Ярик", "CTO", "Выставка", listOf("Tech")),
-        ClientDto(4, "Ольга Волкова", "ООО Бета", "+7 955 123-45-67", "olga@beta.ru", "Потенциальный", "Булат", "Директор по маркетингу", "Реклама", listOf("B2B")),
-        ClientDto(5, "Мария Кузнецова", "ООО Гамма", "+7 903 333-44-55", "maria@gamma.ru", "Активный", "Ярик", "Менеджер", "Сайт", listOf("Логистика"))
-    )
-
-    private val mockDeals = mutableListOf(
-        DealDto(1, "Разработка сайта", "ООО Ромашка", 120_000.0, "Иван Петров", "Новый лид", "12.09.2026"),
-        DealDto(2, "Аудит", "ИП Сидоров", 80_000.0, "Алексей Сидоров", "Новый лид", "11.09.2026"),
-        DealDto(3, "Поставка ПО", "ООО Техно", 220_000.0, "Дмитрий Козлов", "Новый лид", "10.09.2026"),
-        DealDto(4, "Консультация", "ИП Петров", 150_000.0, "Петр Петров", "Контакт установлен", "10.09.2026"),
-        DealDto(5, "Лицензии", "ООО Вектор", 130_000.0, "Анна Смирнова", "Контакт установлен", "09.09.2026"),
-        DealDto(6, "Внедрение CRM", "TechSoft", 240_000.0, "Дмитрий Козлов", "Переговоры", "12.09.2026"),
-        DealDto(7, "Серверы", "ООО Бета", 80_000.0, "Ольга Волкова", "Переговоры", "11.09.2026"),
-        DealDto(8, "Поддержка", "ООО Альфа", 120_000.0, "Иван Петров", "Договор", "10.09.2026"),
-        DealDto(9, "Доработка", "ООО Гамма", 240_000.0, "Мария Кузнецова", "Успех", "08.09.2026")
-    )
-
-    private val mockTasks = mutableListOf(
-        TaskDto(1, "Позвонить клиенту ООО Альфа", "2026-09-15T14:00", "Высокий", "Булат"),
-        TaskDto(2, "Отправить договор ИП Сидоров", "2026-09-15T17:00", "Средний", "Булат"),
-        TaskDto(3, "Подготовить презентацию для TechSoft", "2026-09-16T10:00", "Средний", "Ярик", 3, TaskStatus.IN_PROGRESS),
-        TaskDto(4, "Проверить документы", "2026-09-13T12:00", "Низкий", "Ярик", 3)
-    )
-
-    private val mockEmployees = mutableListOf(
-        EmployeeDto(1, "Егор Канатов", "admin@flexcrm.ru", "Владелец", "+7 900 111-22-33"),
-        EmployeeDto(2, "Булат", "bulat@flexcrm.ru", "Менеджер", "+7 900 222-33-44"),
-        EmployeeDto(3, "Ярик", "yarik@flexcrm.ru", "Сотрудник", "+7 900 333-44-55")
-    )
-
-    private val mockFunnelStages = mutableListOf(
-        "Новый лид", "Контакт установлен", "Переговоры", "Договор", "Успех"
-    )
-
-    private var mockSettings = SettingsDto(
-        name = "Егор Канатов",
-        email = "admin@flexcrm.ru"
-    )
-
-    private val mockComments = mutableListOf(
-        CommentDto(1, 1, "Егор", "Созвонились, ждём документы от клиента.", "14.09.2026")
-    )
-
-    override suspend fun getClients(): List<ClientDto> {
-        delay(200)
-        return mockClients.toList()
-    }
-
-    override suspend fun addClient(client: ClientDto): ClientDto {
-        delay(300)
-        val newClient = client.copy(id = (mockClients.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockClients.add(0, newClient)
-        return newClient
-    }
-
-    override suspend fun getClientById(id: Long): ClientDto? {
-        delay(150)
-        return mockClients.find { it.id == id }
-    }
-
-    override suspend fun updateClient(client: ClientDto) {
-        delay(300)
-        val index = mockClients.indexOfFirst { it.id == client.id }
-        if (index != -1) {
-            mockClients[index] = client
+    override suspend fun getClients() = items(api("getClients")).map { client(it) }
+    override suspend fun getClientById(id: Long): ClientDto? = try {
+        client(api("getClientById",mapOf("id" to LocalIdentity.uuid(id))))
+    } catch(e: ApiError) { if(e.status==404) null else throw e }
+    override suspend fun addClient(input: ClientDto): ClientDto = client(HttpFlexCrmApi.createClientRaw(input))
+    override suspend fun updateClient(input: ClientDto) {
+        val current=api("getClientById",mapOf("id" to LocalIdentity.uuid(input.id)))
+        val parts=input.name.trim().split(Regex("\\s+"),limit=2)
+        require(parts.size==2 && parts.all(String::isNotBlank)) { "Укажите имя и фамилию" }
+        var owner: String? = current.responsible_user_id as? String
+        if(owner==null && !txt(current.responsible_user_name).isBlank()) {
+            val candidates=items(api("getUsers")).filter { "${txt(it.First_Name)} ${txt(it.Last_Name)}".trim()==txt(current.responsible_user_name) }
+            for(candidate in candidates) {
+                val owned=items(api("getClients",mapOf("responsible_user_id" to txt(candidate.ID))))
+                if(owned.any { it.id==current.id }) {owner=txt(candidate.ID);break}
+            }
+            require(owner!=null) { "Не удалось определить ID текущего ответственного. Изменения не сохранены, чтобы не снять назначение." }
         }
+        require(js("Object.prototype.hasOwnProperty.call(current, 'middle_name')") == true) {
+            "Для безопасного сохранения обновите backend: в карточке отсутствует поле middle_name"
+        }
+        val company=input.company.trim().takeUnless { it in setOf("", "-", "—", "Частное лицо") }
+        api("updateClient",mapOf("id" to LocalIdentity.uuid(input.id)),obj("client_type" to if(company==null) "PERSON" else "COMPANY",
+            "first_name" to parts[0],"last_name" to parts[1],"middle_name" to (current.middle_name as? String),
+            "company_name" to company,"email" to input.email.takeUnless { it in setOf("", "-", "—") },
+            "phone" to input.phone.takeUnless { it in setOf("", "-", "—") },"description" to current.description,
+            "responsible_user_id" to owner))
     }
-
-    override suspend fun getDeals(): List<DealDto> {
-        delay(200)
-        return mockDeals
+    override suspend fun setClientTags(clientId: Long,tags: List<String>) = HttpFlexCrmApi.setClientTags(LocalIdentity.uuid(clientId),tags)
+    override suspend fun getClientComments(clientId: Long) = HttpFlexCrmApi.getComments(LocalIdentity.uuid(clientId),clientId)
+    override suspend fun addComment(comment: CommentDto) = HttpFlexCrmApi.createComment(LocalIdentity.uuid(comment.clientId),comment)
+    private suspend fun pipeline(): String {
+        val list=items(api("getPipelines"))
+        val selected=activePipelineId?.takeIf { id -> list.any { it.id==id } } ?: list.firstOrNull()?.id as? String
+        require(selected!=null) { "Нет доступной воронки. Сначала создайте воронку через API." }
+        activePipelineId=selected
+        return selected
     }
-
-    override suspend fun getDashboardStats(): DashboardStatsDto {
-        delay(150)
-
-        val currentClientsCount = mockClients.size
-        val currentDealsCount = mockDeals.size
-        val currentActiveDeals = mockDeals.count { it.stage != "Успех" }
-        val currentTasksToday = mockTasks.size
-
-        return DashboardStatsDto(
-            clientsCount = currentClientsCount,
-            dealsCount = currentDealsCount,
-            activeDealsCount = currentActiveDeals,
-            tasksTodayCount = currentTasksToday
-        )
-    }
-
-    override suspend fun addDeal(deal: DealDto): DealDto {
-        delay(300)
-        val newDeal = deal.copy(id = (mockDeals.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockDeals.add(0, newDeal)
-        return newDeal
-    }
-
-    override suspend fun getTasks(): List<TaskDto> {
-        delay(200)
-        return mockTasks.toList()
-    }
-
-    private fun TaskDto.belongsTo(employeeId: Long): Boolean =
-        assigneeId?.let { it == employeeId }
-            ?: (mockEmployees.filter { it.name == assignee }.singleOrNull()?.id == employeeId)
-
-    override suspend fun getAssignedTasks(employeeId: Long): List<TaskDto> =
-        mockTasks.filter { it.belongsTo(employeeId) }
-
-    override suspend fun updateAssignedTaskStatus(employeeId: Long, taskId: Long, status: TaskStatus) {
-        val index = mockTasks.indexOfFirst { it.id == taskId && it.belongsTo(employeeId) }
-        require(index >= 0) { "Задача больше вам не назначена" }
-        mockTasks[index] = mockTasks[index].copy(status = status)
-    }
-
-    override suspend fun addTask(task: TaskDto): TaskDto {
-        delay(300)
-        val newTask = task.copy(id = (mockTasks.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockTasks.add(newTask)
-        return newTask
-    }
-
-    override suspend fun updateTask(task: TaskDto) {
-        delay(200)
-        val index = mockTasks.indexOfFirst { it.id == task.id }
-        if (index != -1) mockTasks[index] = task
-    }
-
-    override suspend fun deleteTask(taskId: Long) {
-        delay(200)
-        mockTasks.removeAll { it.id == taskId }
-    }
-
-    override suspend fun getEmployees(): List<EmployeeDto> {
-        delay(200)
-        return mockEmployees.toList()
-    }
-
-    override suspend fun getTaskAssignees(): List<EmployeeDto> {
-        delay(150)
-        return mockEmployees.filterNot { it.isAdministrator() }
-    }
-
-    override suspend fun addEmployee(employee: EmployeeDto, password: String): EmployeeDto {
-        require(!employee.isAdministrator()) { "Нельзя создать дополнительную учётную запись администратора" }
-        delay(300)
-        val newEmp = employee.copy(id = (mockEmployees.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockEmployees.add(newEmp)
-        return newEmp
-    }
-
-    override suspend fun deleteEmployee(employeeId: Long) {
-        delay(200)
-        mockEmployees.removeAll { it.id == employeeId && !it.isAdministrator() }
-    }
-
     override suspend fun getFunnelStages(): List<String> {
-        delay(200)
-        return mockFunnelStages.toList()
-    }
-
-    override suspend fun addFunnelStage(stage: String): String {
-        delay(300)
-        if (!mockFunnelStages.contains(stage)) {
-            mockFunnelStages.add(stage)
-        }
-        return stage
-    }
-
-    override suspend fun deleteFunnelStage(stage: String) {
-        delay(200)
-        mockFunnelStages.remove(stage)
-    }
-
-    override suspend fun updateDealStage(dealId: Long, newStage: String) {
-        delay(100)
-        val index = mockDeals.indexOfFirst { it.id == dealId }
-        if (index != -1) {
-            mockDeals[index] = mockDeals[index].copy(stage = newStage)
-        }
-    }
-
-    override suspend fun deleteDeal(dealId: Long) {
-        delay(200)
-        mockDeals.removeAll { it.id == dealId }
-    }
-
-    override suspend fun getSettings(): SettingsDto {
-        delay(200)
-        return mockSettings
-    }
-
-    override suspend fun updateSettings(settings: SettingsDto): SettingsDto {
-        delay(300)
-        mockSettings = settings
-        return settings
-    }
-
-    override suspend fun getClientComments(clientId: Long): List<CommentDto> {
-        delay(150)
-        return mockComments.filter { it.clientId == clientId }
-    }
-
-    override suspend fun addComment(comment: CommentDto): CommentDto {
-        delay(200)
-        val newComment = comment.copy(id = (mockComments.maxOfOrNull { it.id } ?: 0L) + 1)
-        mockComments.add(newComment)
-        return newComment
-    }
-}
-
-private fun EmployeeDto.isAdministrator(): Boolean =
-    role.contains("администратор", ignoreCase = true) || role.contains("владелец", ignoreCase = true)
-
-object ApiCrmRepository : CrmRepository by MockCrmRepository {
-    override suspend fun setClientTags(clientId: Long, tags: List<String>) {
-        HttpFlexCrmApi.setClientTags(clientUuid(clientId), tags)
-    }
-    private fun clientUuid(id: Long): String =
-        localIds.entries.firstOrNull { it.value == id }?.key ?: error("Клиент не найден")
-    override suspend fun getClientComments(clientId: Long): List<CommentDto> =
-        HttpFlexCrmApi.getComments(clientUuid(clientId), clientId)
-    override suspend fun addComment(comment: CommentDto): CommentDto =
-        HttpFlexCrmApi.createComment(clientUuid(comment.clientId), comment)
-    override suspend fun addClient(client: ClientDto): ClientDto =
-        HttpFlexCrmApi.createClient(client).toClientDto()
-    override suspend fun addEmployee(employee: EmployeeDto, password: String): EmployeeDto =
-        HttpFlexCrmApi.createEmployee(employee, password)
-
-    override suspend fun getEmployees(): List<EmployeeDto> = HttpFlexCrmApi.getEmployees()
-    private val api: FlexCrmApi
-        get() = FlexCrmApiProvider.client
-
-    override suspend fun getClients(): List<ClientDto> = api.getClients().body.map { it.toClientDto() }
-
-    override suspend fun getClientById(id: Long): ClientDto? {
-        val client = api.getClients().body.firstOrNull { it.id.toLocalId() == id } ?: return null
-        return api.getClientById(client.id).body.toClientDto()
-    }
-
-    override suspend fun getDeals(): List<DealDto> = api.getDealsBoard().body.pipelines.flatMap { pipeline ->
-        pipeline.stages.flatMap { stage ->
-            stage.deals.map { deal ->
-                DealDto(
-                    id = deal.id.toLocalId(),
-                    title = deal.title,
-                    company = deal.client.companyName ?: "${deal.client.firstName} ${deal.client.lastName}".trim(),
-                    amount = deal.amount,
-                    responsibleUser = deal.responsibleUserName ?: "-",
-                    stage = stage.name,
-                    date = deal.expectedCloseAt?.substringBefore('T') ?: "-"
-                )
+        val pipelines=items(api("getPipelines"))
+        val ids=mutableListOf<String>()
+        val owners=mutableListOf<String>()
+        val labels=mutableListOf<String>()
+        for(p in pipelines) {
+            for(stage in items(api("getPipelineStages",mapOf("pipeline_id" to txt(p.id))))) {
+                ids.add(txt(stage.id)); owners.add(txt(p.id))
+                labels.add(if(pipelines.size>1) "${txt(p.name)} · ${txt(stage.name)}" else txt(stage.name))
             }
         }
+        stageIds=ids;stagePipelines=owners
+        return labels
     }
-
+    override suspend fun addFunnelStage(stage: String): String {
+        require(isAdmin) { "Добавлять стадии может только администратор" }
+        val saved=api("createStage",mapOf("pipeline_id" to pipeline()),obj("name" to stage.trim()))
+        return txt(saved.name)
+    }
+    override suspend fun deleteFunnelStage(stage: String) {
+        require(isAdmin) { "Удалять стадии может только администратор" }
+        val id=pipeline()
+        val matches=items(api("getPipelineStages",mapOf("pipeline_id" to id))).filter { it.name==stage }
+        require(matches.size==1) { "Нельзя однозначно определить стадию по названию" }
+        api("deleteStage",mapOf("pipeline_id" to id,"stage_id" to txt(matches.single().id)))
+    }
+    override suspend fun getDeals(): List<DealDto> {
+        val board=items(api("getDealsBoard").pipelines)
+        val results=mutableListOf<DealDto>()
+        for(p in board) {
+            val types=items(api("getPipelineStages",mapOf("pipeline_id" to txt(p.id)))).associate { txt(it.id) to txt(it.stage_type) }
+            for(st in items(p.stages)) for(d in items(st.deals)) {
+                val c=d.client
+                results.add(DealDto(LocalIdentity.employeeId(txt(d.id)),txt(d.title),c.company_name as? String ?: "${txt(c.first_name)} ${txt(c.last_name)}".trim(),
+                    (d.amount as? Number)?.toDouble() ?: 0.0,d.responsible_user_name as? String ?: "—",txt(st.name),
+                    d.expected_close_at as? String ?: "—",txt(p.id),txt(st.id),types[txt(st.id)] ?: "OPEN",txt(d.currency)))
+            }
+        }
+        return results
+    }
+    override suspend fun updateDealStage(dealId: Long,newStage: String) {
+        val source=(getDeals()).firstOrNull { it.id==dealId } ?: error("Сделка не найдена")
+        val matches=items(api("getPipelineStages",mapOf("pipeline_id" to source.pipelineId))).filter { it.name==newStage }
+        require(matches.size==1) { "Нельзя однозначно определить целевую стадию" }
+        api("moveDealStage",mapOf("id" to LocalIdentity.uuid(dealId)),obj("stage_id" to txt(matches.single().id)))
+    }
+    suspend fun moveDealToStageId(dealId: Long, stageId: String) {
+        val source=getDeals().firstOrNull { it.id==dealId } ?: error("Сделка не найдена")
+        val index=stageIds.indexOf(stageId)
+        require(index>=0 && stagePipelines[index]==source.pipelineId) { "Перемещение возможно только между стадиями одной воронки" }
+        api("moveDealStage",mapOf("id" to LocalIdentity.uuid(dealId)),obj("stage_id" to stageId))
+    }
+    suspend fun deleteStageById(stageId: String) {
+        require(isAdmin) { "Удалять стадии может только администратор" }
+        val index=stageIds.indexOf(stageId)
+        require(index>=0) { "Стадия не найдена" }
+        api("deleteStage",mapOf("pipeline_id" to stagePipelines[index],"stage_id" to stageId))
+    }
+    override suspend fun deleteDeal(dealId: Long) { api("deleteDeal",mapOf("id" to LocalIdentity.uuid(dealId))) }
+    override suspend fun addDeal(deal: DealDto): DealDto = error("Используйте существующую форму создания сделки")
     override suspend fun getDashboardStats(): DashboardStatsDto {
-        val overview = api.getGeneralInformation().body
-        val deals = getDeals()
-        return DashboardStatsDto(
-            clientsCount = overview.countClients,
-            dealsCount = overview.countOfAllDeals,
-            activeDealsCount = deals.count { it.stage != "Успех" },
-            tasksTodayCount = overview.countTasks
-        )
+        val data=HttpFlexCrmApi.getGeneralInformation().body
+        val deals=getDeals()
+        return DashboardStatsDto(data.countClients,data.countOfAllDeals,deals.count { it.stageType=="OPEN" },data.countTasks)
     }
-
-    override suspend fun getFunnelStages(): List<String> {
-        val pipeline = api.getPipelines().body.firstOrNull() ?: return emptyList()
-        return api.getPipelineStages(pipeline.id).body.sortedBy { it.position }.map { it.name }
+    private fun task(row: dynamic): TaskDto {
+        val assignee=row.assignee_id as? String
+        return TaskDto(LocalIdentity.employeeId(txt(row.id)),txt(row.title),row.due_at as? String ?: "",
+            when(row.priority){"HIGH"->"Высокий";"LOW"->"Низкий";else->"Средний"},
+            row.assignee_name as? String ?: "Без исполнителя",assignee?.let { LocalIdentity.employeeId(it) },when (val status = txt(row.status)) {
+                "OPEN" -> TaskStatus.NEW
+                else -> TaskStatus.valueOf(status)
+            },description=row.description as? String,clientId=row.client_id as? String,dealId=row.deal_id as? String)
     }
-
-    override suspend fun getTaskAssignees(): List<EmployeeDto> = api.getUsers().body.filterNot { it.role == "ADMIN" }.map {
-        EmployeeDto(LocalIdentity.employeeId(it.id), listOf(it.firstName, it.lastName).filter(String::isNotBlank).joinToString(" "), it.email, "Сотрудник", "-")
+    private fun deadline(value: String): String? = value.takeIf(String::isNotBlank)?.let { kotlin.js.Date(it).toISOString() }
+    private fun priority(value: String) = when(value){"Высокий"->"HIGH";"Низкий"->"LOW";else->"MEDIUM"}
+    override suspend fun getTasks() = items(api("listTasks")).map { task(it) }
+    suspend fun getTask(id:Long) = task(api("getTask",mapOf("id" to LocalIdentity.uuid(id))))
+    override suspend fun getAssignedTasks(employeeId: Long): List<TaskDto> {
+        require(employeeId==currentUser?.employeeId) { "Нельзя просматривать задачи другого сотрудника" }
+        return getTasks()
     }
-
-    override suspend fun addDeal(deal: DealDto): DealDto {
-        val clients = api.getClients().body
-        val client = clients.firstOrNull { it.companyName == deal.company }
-            ?: clients.firstOrNull { "${it.firstName} ${it.lastName}".trim() == deal.company }
-            ?: error("Выберите клиента из списка")
-        val users = api.getUsers().body
-        val owner = users.firstOrNull { "${it.firstName} ${it.lastName}".trim() == deal.responsibleUser }
-            ?: users.firstOrNull { it.firstName == deal.responsibleUser }
-            ?: error("Выберите ответственного сотрудника из списка")
-        val pipeline = api.getPipelines().body.firstOrNull() ?: error("Нет доступных воронок")
-        val stage = api.getPipelineStages(pipeline.id).body.firstOrNull { it.name == deal.stage }
-            ?: error("Выберите стадию из списка")
-
-        val created = api.createDeal(ApiCreateDealRequest(
-            title = deal.title,
-            clientId = client.id,
-            responsibleUserId = owner.id,
-            pipelineId = pipeline.id,
-            stageId = stage.id,
-            amount = deal.amount
-        )).body
-        return DealDto(
-            id = created.id.toLocalId(),
-            title = created.title,
-            company = client.companyName ?: "${client.firstName} ${client.lastName}".trim(),
-            amount = created.amount,
-            responsibleUser = "${owner.firstName} ${owner.lastName}".trim(),
-            stage = stage.name,
-            date = created.createdAt.substringBefore('T')
-        )
+    override suspend fun addTask(input: TaskDto): TaskDto = task(api("createTask",body=obj("title" to input.title.trim(),
+        "due_at" to deadline(input.deadline),"priority" to priority(input.priority),"status" to input.status.name,
+        "assignee_id" to input.assigneeId?.let { LocalIdentity.uuid(it) },"description" to input.description,"client_id" to input.clientId,"deal_id" to input.dealId)))
+    override suspend fun updateTask(input: TaskDto) {
+        api("updateTask",mapOf("id" to LocalIdentity.uuid(input.id)),obj("title" to input.title.trim(),
+            "due_at" to deadline(input.deadline),"priority" to priority(input.priority),"status" to input.status.name,
+            "assignee_id" to input.assigneeId?.let { LocalIdentity.uuid(it) },"description" to input.description,"client_id" to input.clientId,"deal_id" to input.dealId))
     }
-
-    private fun ApiClientListItem.toClientDto() = ClientDto(
-        id = id.toLocalId(),
-        name = listOf(firstName, lastName).filter(String::isNotBlank).joinToString(" "),
-        company = companyName ?: "Частное лицо",
-        phone = phone ?: "-",
-        email = email ?: "-",
-        status = if (clientType == "COMPANY") "Компания" else "Физ. лицо",
-        responsibleUser = responsibleUserName ?: "-"
-    )
-
-    private fun ApiClientDetail.toClientDto() = ApiClientListItem(
-        id = id,
-        clientType = clientType,
-        firstName = firstName,
-        lastName = lastName,
-        companyName = companyName,
-        email = email,
-        phone = phone,
-        responsibleUserName = responsibleUserName
-    ).toClientDto().copy(
-        position = "—",
-        tags = tags
-    )
-
-    private val localIds = mutableMapOf<String, Long>()
-    private fun String.toLocalId(): Long = localIds.getOrPut(this) { localIds.size.toLong() + 1 }
+    override suspend fun updateAssignedTaskStatus(employeeId: Long,taskId: Long,status: TaskStatus) {
+        require(employeeId==currentUser?.employeeId) { "Нельзя менять статус за другого сотрудника" }
+        api("updateTask",mapOf("id" to LocalIdentity.uuid(taskId)),obj("status" to status.name))
+    }
+    override suspend fun deleteTask(taskId: Long) { api("deleteTask",mapOf("id" to LocalIdentity.uuid(taskId))) }
+    override suspend fun getEmployees() = HttpFlexCrmApi.getEmployees()
+    override suspend fun getTaskAssignees() = getEmployees().filter { it.active }
+    override suspend fun addEmployee(employee: EmployeeDto,password: String) = HttpFlexCrmApi.createEmployee(employee,password)
+    override suspend fun deleteEmployee(employeeId: Long) {
+        require(isAdmin) { "Отключать сотрудников может только администратор" }
+        val id=LocalIdentity.uuid(employeeId)
+        val user=api("getUserById",mapOf("id" to id))
+        require(user.Role!="ADMIN") { "Учётная запись администратора защищена" }
+        api("updateUser",mapOf("id" to id),obj("isActive" to false))
+    }
+    override suspend fun getSettings(): SettingsDto {
+        val me=api("getMe")
+        return SettingsDto("${txt(me.First_Name)} ${txt(me.Last_Name)}".trim(),txt(me.Email))
+    }
+    override suspend fun updateSettings(settings: SettingsDto): SettingsDto {
+        val parts=settings.name.trim().split(Regex("\\s+"),limit=2)
+        require(parts.first().isNotBlank()) { "Укажите имя" }
+        api("updateMe",body=obj("first_name" to parts[0],"last_name" to parts.getOrElse(1){""},"email" to settings.email.trim()))
+        reloadSession()
+        return getSettings()
+    }
 }

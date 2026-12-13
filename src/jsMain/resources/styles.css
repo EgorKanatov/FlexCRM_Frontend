@@ -386,3 +386,36 @@ tbody tr:hover { background: #f0f9f5; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+
+.billing-page .billing-heading {
+    padding: 1.5rem;
+    border-radius: 1rem;
+    background: linear-gradient(120deg, #123a3c, #17645c);
+    color: #fff;
+}
+
+.billing-page .billing-heading h1 {
+    color: inherit;
+    margin: 0;
+}
+
+.billing-plans {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 1rem;
+}
+
+.billing-page .billing-plan {
+    background: #f6fbf9;
+    border: 1px solid #d5e8e2;
+    box-shadow: none;
+}
+
+.billing-plan h3 {
+    color: #17645c;
+}
+
+.billing-plan summary {
+    cursor: pointer;
+    margin-top: .75rem;
+}

@@ -13,7 +13,10 @@ data class ClientDto(
     val responsibleUser: String,
     val position: String = "—",
     val source: String = "—",
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val backendId: String = "",
+    val description: String = "",
+    val clientType: String = "COMPANY"
 )
 
 @Serializable
@@ -54,12 +57,16 @@ data class DealDto(
     val amount: Double,
     val responsibleUser: String,
     val stage: String,
-    val date: String
+    val date: String,
+    val pipelineId: String = "",
+    val stageId: String = "",
+    val stageType: String = "OPEN",
+    val currency: String = "RUB"
 )
 
 @Serializable
 enum class TaskStatus(val title: String) {
-    NEW("К выполнению"), IN_PROGRESS("В работе"), BLOCKED("Заблокирована"), DONE("Выполнена")
+    NEW("К выполнению"), IN_PROGRESS("В работе"), BLOCKED("Заблокирована"), DONE("Выполнена"), CANCELLED("Отменена")
 }
 
 @Serializable
@@ -70,7 +77,11 @@ data class TaskDto(
     val priority: String,
     val assignee: String = "Егор",
     val assigneeId: Long? = null,
-    val status: TaskStatus = TaskStatus.NEW
+    val status: TaskStatus = TaskStatus.NEW,
+    val summaryOnly: Boolean = false,
+    val description: String? = null,
+    val clientId: String? = null,
+    val dealId: String? = null
 )
 
 @Serializable
@@ -79,7 +90,8 @@ data class EmployeeDto(
     val name: String,
     val email: String,
     val role: String,
-    val phone: String
+    val phone: String,
+    val active: Boolean = true
 )
 
 @Serializable

@@ -12,12 +12,12 @@ import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 
-enum class Page { DASHBOARD, CLIENTS, DEALS, PROFILE, TASKS, SETTINGS }
+enum class Page { DASHBOARD, CLIENTS, DEALS, PROFILE, TASKS, SETTINGS, BILLING, FUNNELS }
 
 enum class UserRole(val title: String, val description: String) {
     ADMIN("Владелец (Администратор)", "Полный доступ ко всем вкладкам и настройкам"),
-    MANAGER("Менеджер", "Доступ к Главной, Клиентам, Сделкам и Задачам (без Настроек)"),
-    EMPLOYEE("Сотрудник", "Ограниченный доступ: только вкладка Задачи")
+    MANAGER("Менеджер", "Рабочие разделы и настройки своего аккаунта"),
+    EMPLOYEE("Сотрудник", "Свои задачи и настройки своего аккаунта")
 }
 
 data class User(
@@ -30,19 +30,26 @@ data class User(
 var currentUser: User? = null
 
 var currentPage = Page.DASHBOARD
-var selectedClientId: Long? = null
+var selectedClientId: String? = null
 private var registrationMode = false
 
 fun getAvailablePages(role: UserRole): List<Page> {
+    if (!crmAccessible) return if (role == UserRole.ADMIN) listOf(Page.BILLING, Page.SETTINGS) else listOf(Page.BILLING)
     return when (role) {
-        UserRole.ADMIN -> listOf(Page.DASHBOARD, Page.CLIENTS, Page.PROFILE, Page.DEALS, Page.TASKS, Page.SETTINGS)
-        UserRole.MANAGER -> listOf(Page.DASHBOARD, Page.CLIENTS, Page.PROFILE, Page.DEALS, Page.TASKS)
+        UserRole.ADMIN -> listOf(Page.DASHBOARD, Page.CLIENTS, Page.PROFILE, Page.DEALS, Page.TASKS, Page.SETTINGS, Page.BILLING, Page.FUNNELS)
+        UserRole.MANAGER -> listOf(Page.DASHBOARD, Page.CLIENTS, Page.PROFILE, Page.DEALS, Page.TASKS, Page.FUNNELS)
         UserRole.EMPLOYEE -> listOf(Page.TASKS)
     }
 }
 
 fun main() {
-    renderApp()
+    document.getElementById("root")?.textContent = "Проверяем сессию…"
+    MainScope().launch {
+        try { reloadSession() } catch(e: Throwable) {
+            clearSession(); renderApp()
+            if (e !is crm.api.ApiError || e.status != 401) window.alert(e.message ?: "Не удалось подключиться к серверу")
+        }
+    }
 }
 
 fun renderApp() {
@@ -72,6 +79,11 @@ fun renderApp() {
                     Page.PROFILE -> appendChild(renderProfile())
                     Page.TASKS -> appendChild(renderTasks())
                     Page.SETTINGS -> appendChild(renderSettings())
+                    Page.FUNNELS -> appendChild(renderFunnels())
+                    Page.BILLING -> appendChild(if(isAdmin) renderBilling() else div("panel") {
+                        textContent = "Обратитесь к администратору компании для продления подписки."
+                        appendChild(button("Обновить", "secondary") { runUi { reloadSession() } })
+                    })
                 }
             })
         })
@@ -88,6 +100,8 @@ private fun sidebar(user: User): Element = tag("aside", "sidebar") {
         if (Page.CLIENTS in allowedPages) appendChild(navButton("👥  Клиенты", Page.CLIENTS))
         if (Page.DEALS in allowedPages) appendChild(navButton("💼  Сделки", Page.DEALS))
         if (Page.TASKS in allowedPages) appendChild(navButton("✅  Задачи", Page.TASKS))
+        if (Page.FUNNELS in allowedPages) appendChild(navButton("📊  Воронки", Page.FUNNELS))
+        if (Page.BILLING in allowedPages && isAdmin) appendChild(navButton("💳  Подписка", Page.BILLING))
         if (Page.SETTINGS in allowedPages) appendChild(navButton("⚙️  Настройки", Page.SETTINGS))
     })
 }
@@ -110,6 +124,8 @@ private fun topbar(user: User): Element = tag("header", "topbar") {
                 Page.PROFILE -> "Карточка клиента"
                 Page.TASKS -> "Задачи"
                 Page.SETTINGS -> "Настройки"
+                Page.BILLING -> "Подписка"
+                Page.FUNNELS -> "Воронки"
             }
         })
     })
@@ -121,9 +137,9 @@ private fun topbar(user: User): Element = tag("header", "topbar") {
             appendChild(div("muted") { textContent = user.role.title })
         })
         appendChild(button("Выйти", "secondary logout") {
-            MainScope().launch {
+            runUi {
                 FlexCrmApiProvider.client.logout()
-                currentUser = null
+                clearSession()
                 renderApp()
             }
         })
@@ -190,7 +206,7 @@ private fun renderAuthScreen(): Element {
             })
 
             appendChild(button(if (registrationMode) "Создать компанию" else "Войти", "primary") {
-                MainScope().launch {
+                runUi {
                     runCatching {
                         if (registrationMode) {
                             FlexCrmApiProvider.client.register(ApiRegisterRequest(
@@ -205,7 +221,7 @@ private fun renderAuthScreen(): Element {
                         }
                     }.onSuccess { user ->
                         val role = UserRole.entries.firstOrNull { it.name == user.role } ?: UserRole.EMPLOYEE
-                        currentUser = User("${user.firstName} ${user.lastName}".trim(), user.email, role, crm.api.LocalIdentity.employeeId(user.id))
+                        currentUser = currentUser?.copy(email = user.email)
                         registrationMode = false
                         renderApp()
                     }.onFailure { error ->
