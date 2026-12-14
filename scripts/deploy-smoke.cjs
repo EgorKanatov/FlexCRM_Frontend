@@ -72,6 +72,7 @@ const { chromium } = require('playwright-core')
     await page.locator('input').nth(1).fill(password)
     await click('Войти')
     await page.locator('.nav').waitFor()
+    assert.equal(await page.locator('.app').evaluate(node => getComputedStyle(node).display), 'grid')
     assert.deepEqual(errors, [])
     console.log('Registration, login, clients, tasks, pipelines, profile and session refresh passed')
   } finally {
