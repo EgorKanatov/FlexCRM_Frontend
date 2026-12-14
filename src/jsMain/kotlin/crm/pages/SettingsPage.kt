@@ -4,24 +4,16 @@ import crm.*
 import crm.api.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import crm.api.CrmRepository
-import crm.api.EmployeeDto
-import crm.api.FlexCrmApiProvider
-import crm.api.SettingsDto
 import crm.renderApp
 import crm.utils.*
 import kotlinx.browser.document
 import kotlinx.browser.window
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
 
 private var includeInactive = false
 private val accountSaveMutex = Mutex()
-
-private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderSettings(): Element = div {
     val nameInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control" }
@@ -60,33 +52,27 @@ fun renderSettings(): Element = div {
         })
     })
 
-    fun saveAccount(body:dynamic) {
-        if(!ready) return
-        val actor=currentUser?.employeeId?.let {LocalIdentity.uuid(it)} ?: return
+    fun saveAccount(update: suspend () -> Account) {
+        if (!ready) return
+        val actor = currentUser ?: return
         runUi {
             accountSaveMutex.withLock {
-                val currentActor=currentUser?.employeeId?.let {LocalIdentity.uuid(it)}
-                if(currentActor==actor) {
-                    val saved=api("updateMe",body=body)
-                    val stillCurrent=currentUser?.employeeId?.let {LocalIdentity.uuid(it)}
-                    if(stillCurrent==actor) {
-                        val nextName="${saved.First_Name} ${saved.Last_Name ?: ""}".trim()
-                        currentUser=currentUser?.copy(name=nextName,email=saved.Email as String)
-                        window.sessionStorage.setItem("crm-email",saved.Email as String)
-                        document.querySelector(".topbar .user strong")?.textContent=nextName
-                    }
-                }
+                if (currentUser?.id != actor.id) return@withLock
+                val saved = update()
+                if (currentUser?.id == actor.id) applyAccountUpdate(saved)
             }
         }
     }
-    nameInput.onchange={
-        val parts=nameInput.value.trim().split(Regex("\\s+"),limit=2)
-        if(parts.firstOrNull().isNullOrBlank()) window.alert("Укажите имя")
-        else saveAccount(obj("first_name" to parts[0],"last_name" to parts.getOrElse(1){""}))
+
+    nameInput.onchange = {
+        val parts = nameInput.value.trim().split(Regex("\\s+"), limit = 2)
+        if (parts.first().isBlank()) window.alert("Укажите имя")
+        else saveAccount { AccountApi.updateName(parts.first(), parts.getOrElse(1) { "" }) }
     }
-    emailInput.onchange={
-        if(emailInput.value.isBlank()||!emailInput.checkValidity()) emailInput.reportValidity()
-        else saveAccount(obj("email" to emailInput.value.trim()))
+    emailInput.onchange = {
+        val email = emailInput.value.trim()
+        if (email.isBlank() || !emailInput.checkValidity()) emailInput.reportValidity()
+        else saveAccount { AccountApi.updateEmail(email) }
     }
 
     // Employee management section (visible for admin)
@@ -116,7 +102,7 @@ fun renderSettings(): Element = div {
     }
 
     crm.runUi {
-        val settings = repository.getSettings()
+        val settings = AccountApi.current()
         nameInput.value = settings.name
         emailInput.value = settings.email
         ready = true
@@ -124,7 +110,7 @@ fun renderSettings(): Element = div {
         emailInput.disabled = false
 
         if (isAdmin && crmAccessible) {
-            val employees = repository.getEmployees().filter { includeInactive || it.active }
+            val employees = TeamApi.list().filter { includeInactive || it.active }
             employeesContainer.innerHTML = ""
 
             if (employees.isEmpty()) {
@@ -134,7 +120,7 @@ fun renderSettings(): Element = div {
                     appendChild(tag("table") {
                         appendChild(tag("thead") {
                             appendChild(tag("tr") {
-                                listOf("Имя", "Email", "Должность", "Телефон", "Действия").forEach {
+                                listOf("Имя", "Email", "Должность", "Действия").forEach {
                                     appendChild(tag("th") { textContent = it })
                                 }
                             })
@@ -142,21 +128,18 @@ fun renderSettings(): Element = div {
                         appendChild(tag("tbody") {
                             employees.forEach { emp ->
                                 appendChild(tag("tr") {
-                                    appendChild(tag("td") { appendChild(button(emp.name,"link-btn") { runUi { openEmployeeEditor(api("getUserById",mapOf("id" to LocalIdentity.uuid(emp.id)))) } }) })
+                                    appendChild(tag("td") { appendChild(button(emp.name,"link-btn") { runUi { openEmployeeEditor(TeamApi.get(emp.id)) } }) })
                                     appendChild(tag("td") { textContent = emp.email })
-                                    appendChild(tag("td") { textContent = emp.role + if(emp.active) "" else " · Отключён" })
-                                    appendChild(tag("td") { textContent = emp.phone })
+                                    appendChild(tag("td") { textContent = emp.role.title + if(emp.active) "" else " · Отключён" })
                                     appendChild(tag("td") {
-                                        val protectedAccount = emp.role.contains("Администратор", ignoreCase = true) ||
-                                            emp.role.contains("Владелец", ignoreCase = true) ||
-                                            emp.email.equals(currentUser?.email, ignoreCase = true)
+                                        val protectedAccount = emp.role == UserRole.ADMIN || emp.id == currentUser?.id
                                         if (protectedAccount) {
                                             appendChild(tag("span", "badge blue") { textContent = "Защищённая учётная запись" })
                                         } else {
                                             appendChild(button("Удалить", "secondary") {
                                                 if (window.confirm("Отключить сотрудника ${emp.name}? Данные сотрудника будут сохранены.")) {
                                                     crm.runUi {
-                                                        repository.deleteEmployee(emp.id)
+                                                        TeamApi.deactivate(emp)
                                                         renderApp()
                                                     }
                                                 }
@@ -188,12 +171,11 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
         autocomplete = "new-password"
         setAttribute("aria-label", "Пароль сотрудника")
     }
-    val phoneInput = (document.createElement("input") as HTMLInputElement).apply { className = "form-control"; placeholder = "+7 999 000-00-00" }
     val roleSelect = (document.createElement("select") as HTMLSelectElement).apply {
         className = "form-control"
         innerHTML = """
-            <option value="Менеджер">Менеджер</option>
-            <option value="Сотрудник">Сотрудник</option>
+            <option value="MANAGER">Менеджер</option>
+            <option value="EMPLOYEE">Сотрудник</option>
         """.trimIndent()
     }
 
@@ -225,16 +207,9 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
                         return@button
                     }
 
-                    val newEmp = EmployeeDto(
-                        id = 0,
-                        name = nameInput.value,
-                        email = emailInput.value,
-                        role = roleSelect.value,
-                        phone = phoneInput.value.ifBlank { "-" }
-                    )
-
+                    val role = UserRole.valueOf(roleSelect.value)
                     crm.runUi {
-                        runCatching { repository.addEmployee(newEmp, passwordInput.value) }
+                        runCatching { TeamApi.create(nameInput.value, emailInput.value, password, role) }
                             .onSuccess {
                                 root.removeChild(modalBackdrop)
                                 onSuccess()
@@ -251,55 +226,52 @@ private fun showAddEmployeeModal(onSuccess: () -> Unit) {
     root.appendChild(modal)
 }
 
-private fun openEmployeeEditor(user: dynamic) {
-    val creating = user == null
-    val locked = user?.Role == "ADMIN"
+private fun openEmployeeEditor(account: Account) {
+    val locked = account.role == UserRole.ADMIN
     val modal = div("modal-backdrop")
     modal.appendChild(div("modal") {
-        appendChild(tag("h2") { textContent = if (creating) "Новый сотрудник" else "Карточка сотрудника" })
+        appendChild(tag("h2") { textContent = "Карточка сотрудника" })
+
         fun input(title: String, value: String, kind: String = "text"): HTMLInputElement {
             val control = (document.createElement("input") as HTMLInputElement).apply {
                 className = "form-control"
                 type = kind
                 this.value = value
-                disabled = !isAdmin || (!creating && kind == "email")
+                disabled = !isAdmin || kind == "email"
             }
-            appendChild(tag("label","form-group") { textContent = title; appendChild(control) })
+            appendChild(tag("label", "form-group") { textContent = title; appendChild(control) })
             return control
         }
-        val first = input("Имя", user?.First_Name ?: "")
-        val last = input("Фамилия", user?.Last_Name ?: "")
-        val email = input("Email", user?.Email ?: "", "email")
-        val pass = if (creating) input("Пароль · от 8 символов", "", "password") else null
+
+        val first = input("Имя", account.firstName)
+        val last = input("Фамилия", account.lastName)
+        input("Email", account.email, "email")
+
+        val roles = if (locked) listOf(UserRole.ADMIN) else listOf(UserRole.EMPLOYEE, UserRole.MANAGER)
         val role = (document.createElement("select") as HTMLSelectElement).apply {
             className = "form-control"
-            for (code in if (locked) listOf("ADMIN") else listOf("EMPLOYEE", "MANAGER")) {
-                appendChild(tag("option") { setAttribute("value", code); textContent = userRoleTitle(code) })
+            roles.forEach { option ->
+                appendChild(tag("option") { setAttribute("value", option.name); textContent = option.title })
             }
-            value = user?.Role ?: "EMPLOYEE"
+            value = account.role.name
             disabled = !isAdmin || locked
         }
-        appendChild(tag("label","form-group") { textContent = "Роль"; appendChild(role) })
+        appendChild(tag("label", "form-group") { textContent = "Роль"; appendChild(role) })
+
         val active = (document.createElement("input") as HTMLInputElement).apply {
-            type = "checkbox"; checked = user?.Is_active != false; disabled = !isAdmin || locked
+            type = "checkbox"
+            checked = account.active
+            disabled = !isAdmin || locked
         }
-        if (!creating) appendChild(tag("label") { appendChild(active); appendChild(document.createTextNode(" Активен")) })
+        appendChild(tag("label") { appendChild(active); appendChild(document.createTextNode(" Активен")) })
+
         appendChild(div("modal-actions") {
-            appendChild(button("Закрыть","secondary") { modal.remove() })
-            if (isAdmin) appendChild(button("Сохранить","primary") {
+            appendChild(button("Закрыть", "secondary") { modal.remove() })
+            if (isAdmin) appendChild(button("Сохранить", "primary") {
                 runUi {
-                    require(first.value.isNotBlank()) { "Введите имя" }
-                    if (creating) {
-                        require(email.value.isNotBlank() && email.checkValidity()) { "Проверьте email" }
-                        val body = obj("first_name" to first.value.trim(), "last_name" to last.value.trim(),
-                            "email" to email.value.trim(), "password" to pass!!.value, "role" to role.value)
-                        // /register/user требует фамилию, /users допускает её отсутствие.
-                        api(if (last.value.isBlank()) "createUser" else "registerUser", body = body)
-                    } else {
-                        val body = obj("firstName" to first.value.trim(), "lastName" to last.value.trim())
-                        if (!locked) { body.role = role.value; body.isActive = active.checked }
-                        api("updateUser", mapOf("id" to (user.ID as String)), body)
-                    }
+                    val firstName = first.value.trim()
+                    require(firstName.isNotBlank()) { "Введите имя" }
+                    TeamApi.update(account, firstName, last.value.trim(), UserRole.valueOf(role.value), active.checked)
                     modal.remove()
                     reloadSession()
                 }
@@ -308,5 +280,3 @@ private fun openEmployeeEditor(user: dynamic) {
     })
     document.getElementById("root")?.appendChild(modal)
 }
-
-private fun userRoleTitle(role:String)=UserRole.entries.firstOrNull { it.name==role }?.title ?: role

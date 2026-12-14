@@ -1,23 +1,16 @@
 package crm.pages
 
 import crm.Page
-import crm.api.ApiGeneralActivity
-import crm.api.CrmRepository
-import crm.api.FlexCrmApiProvider
 import crm.api.*
 import crm.currentPage
 import crm.currentUser
 import crm.renderApp
 import crm.utils.*
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLSelectElement
 import kotlinx.browser.document
 
 private var dashboardLimit = 5
-
-private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderDashboard(): Element = div("dashboard-page") {
     val overview = div("dashboard-content")
@@ -47,15 +40,14 @@ fun renderDashboard(): Element = div("dashboard-page") {
 
     crm.runUi {
         runCatching {
-            val general = FlexCrmApiProvider.client.getGeneralInformation(dashboardLimit).body
-            val tasks = repository.getTasks().sortedBy { it.deadline }
-            val deals = repository.getDeals()
+            val general = OverviewApi.getGeneralInformation(dashboardLimit)
+            val tasks = TaskApi.list().sortedBy { it.deadline }
             val pipelines = items(api("getPipelines"))
             val board = items(api("getDealsBoard").pipelines)
+            val closedDeals = OverviewApi.countClosedDeals(board)
 
             overview.innerHTML = ""
             overview.appendChild(div("dashboard-stats") {
-                val closedDeals = deals.count { it.stageType != "OPEN" }
                 appendChild(stat("Клиентская база", general.countClients.toString(), "контактов", "◉", "mint"))
                 appendChild(stat("Все сделки", general.countOfAllDeals.toString(), "в воронке", "↗", "blue"))
                 appendChild(stat("В работе", (general.countOfAllDeals - closedDeals).toString(), "$closedDeals закрыто", "◷", "amber"))
@@ -79,7 +71,7 @@ fun renderDashboard(): Element = div("dashboard-page") {
                         appendChild(div("dashboard-empty") { textContent = "Пока нет открытых задач." })
                     } else {
                         general.tasks.take(dashboardLimit).forEach { task ->
-                            val details = tasks.firstOrNull { !it.summaryOnly && it.title == task.title }
+                            val details = tasks.firstOrNull { it.title == task.title }
                             appendChild(div("dashboard-task-row") {
                                 appendChild(div("dashboard-task-check") { textContent = "•" })
                                 appendChild(div("dashboard-task-main") {
@@ -90,12 +82,12 @@ fun renderDashboard(): Element = div("dashboard-page") {
                                     })
                                 })
                                 val priorityClass = when (details?.priority) {
-                                    "Высокий" -> "dashboard-priority high"
-                                    "Средний" -> "dashboard-priority medium"
-                                    "Низкий" -> "dashboard-priority low"
+                                    TaskPriority.HIGH -> "dashboard-priority high"
+                                    TaskPriority.MEDIUM -> "dashboard-priority medium"
+                                    TaskPriority.LOW -> "dashboard-priority low"
                                     else -> "dashboard-priority"
                                 }
-                                if (details != null) appendChild(tag("span", priorityClass) { textContent = details.priority })
+                                if (details != null) appendChild(tag("span", priorityClass) { textContent = details.priority.title })
                             })
                         }
                     }

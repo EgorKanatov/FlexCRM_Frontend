@@ -1,37 +1,25 @@
 package crm
 
 import crm.pages.*
+import crm.api.Account
+import crm.api.AccountApi
 import crm.utils.*
-import crm.api.ApiLoginRequest
-import crm.api.ApiRegisterRequest
-import crm.api.FlexCrmApiProvider
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import org.w3c.dom.Element
-import org.w3c.dom.HTMLInputElement
 
 enum class Page { DASHBOARD, CLIENTS, DEALS, PROFILE, TASKS, SETTINGS, BILLING, FUNNELS }
 
-enum class UserRole(val title: String, val description: String) {
-    ADMIN("Владелец (Администратор)", "Полный доступ ко всем вкладкам и настройкам"),
-    MANAGER("Менеджер", "Рабочие разделы и настройки своего аккаунта"),
-    EMPLOYEE("Сотрудник", "Свои задачи и настройки своего аккаунта")
+enum class UserRole(val title: String) {
+    ADMIN("Владелец (Администратор)"),
+    MANAGER("Менеджер"),
+    EMPLOYEE("Сотрудник")
 }
-
-data class User(
-    val name: String,
-    val email: String,
-    val role: UserRole,
-    val employeeId: Long?
-)
-
-var currentUser: User? = null
 
 var currentPage = Page.DASHBOARD
 var selectedClientId: String? = null
-private var registrationMode = false
 
 fun getAvailablePages(role: UserRole): List<Page> {
     if (!crmAccessible) return if (role == UserRole.ADMIN) listOf(Page.BILLING, Page.SETTINGS) else listOf(Page.BILLING)
@@ -91,7 +79,7 @@ fun renderApp() {
     root.appendChild(app)
 }
 
-private fun sidebar(user: User): Element = tag("aside", "sidebar") {
+private fun sidebar(user: Account): Element = tag("aside", "sidebar") {
     val allowedPages = getAvailablePages(user.role)
 
     appendChild(div("brand") { textContent = "FlexCRM" })
@@ -113,7 +101,7 @@ private fun navButton(label: String, page: Page): Element = button(label, "nav-i
     if (page == currentPage) className += " active"
 }
 
-private fun topbar(user: User): Element = tag("header", "topbar") {
+private fun topbar(user: Account): Element = tag("header", "topbar") {
     appendChild(div("workspace-heading") {
         appendChild(div("muted") { textContent = "Рабочее пространство" })
         appendChild(div {
@@ -133,112 +121,15 @@ private fun topbar(user: User): Element = tag("header", "topbar") {
         val initials = user.name.trim().take(1).ifEmpty { "U" }.uppercase()
         appendChild(div("avatar") { textContent = initials })
         appendChild(div {
-            appendChild(tag("strong") { textContent = user.name })
+            appendChild(tag("strong") { id = "workspace-user-name"; textContent = user.name })
             appendChild(div("muted") { textContent = user.role.title })
         })
         appendChild(button("Выйти", "secondary logout") {
             runUi {
-                FlexCrmApiProvider.client.logout()
+                AccountApi.logout()
                 clearSession()
                 renderApp()
             }
         })
     })
-}
-
-private fun renderAuthScreen(): Element {
-    val companyInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "ООО Ромашка"
-    }
-    val firstNameInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "Имя"
-    }
-    val lastNameInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "Фамилия"
-    }
-    val emailInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        placeholder = "Email"
-        value = if (registrationMode) "" else "admin@flexcrm.ru"
-    }
-    val passwordInput = (document.createElement("input") as HTMLInputElement).apply {
-        className = "form-control"
-        type = "password"
-        placeholder = "Пароль"
-        value = if (registrationMode) "" else "StrongPassword123!"
-    }
-
-    return div("auth-wrapper") {
-        appendChild(div("auth-card") {
-            appendChild(tag("h2") { textContent = if (registrationMode) "Новая компания" else "FlexCRM" })
-            appendChild(div("subtitle") {
-                textContent = if (registrationMode) "Создайте компанию и аккаунт администратора" else "Войдите в рабочее пространство"
-            })
-            appendChild(div("demo-notice") {
-                textContent = "Локальный сервер · создайте компанию для первого входа"
-            })
-
-            if (registrationMode) {
-                appendChild(div("form-group") {
-                    appendChild(tag("label") { textContent = "Название компании *" })
-                    appendChild(companyInput)
-                })
-                appendChild(div("form-group") {
-                    appendChild(tag("label") { textContent = "Имя администратора *" })
-                    appendChild(firstNameInput)
-                })
-                appendChild(div("form-group") {
-                    appendChild(tag("label") { textContent = "Фамилия администратора *" })
-                    appendChild(lastNameInput)
-                })
-            }
-
-            appendChild(div("form-group") {
-                appendChild(tag("label") { textContent = "Email *" })
-                appendChild(emailInput)
-            })
-            appendChild(div("form-group") {
-                appendChild(tag("label") { textContent = "Пароль *" })
-                appendChild(passwordInput)
-            })
-
-            appendChild(button(if (registrationMode) "Создать компанию" else "Войти", "primary") {
-                runUi {
-                    runCatching {
-                        if (registrationMode) {
-                            FlexCrmApiProvider.client.register(ApiRegisterRequest(
-                                companyName = companyInput.value,
-                                email = emailInput.value,
-                                password = passwordInput.value,
-                                firstName = firstNameInput.value,
-                                lastName = lastNameInput.value
-                            )).body.user
-                        } else {
-                            FlexCrmApiProvider.client.login(ApiLoginRequest(emailInput.value, passwordInput.value)).body.user
-                        }
-                    }.onSuccess { user ->
-                        val role = UserRole.entries.firstOrNull { it.name == user.role } ?: UserRole.EMPLOYEE
-                        currentUser = currentUser?.copy(email = user.email)
-                        registrationMode = false
-                        renderApp()
-                    }.onFailure { error ->
-                        window.alert(error.message ?: "Не удалось выполнить запрос")
-                    }
-                }
-            }.apply {
-                setAttribute("style", "width: 100%; margin-top: 4px; padding: 12px; font-size: 14px;")
-            })
-
-            appendChild(button(
-                if (registrationMode) "Уже есть аккаунт? Войти" else "Создать новую компанию",
-                "auth-mode-toggle"
-            ) {
-                registrationMode = !registrationMode
-                renderApp()
-            })
-        })
-    }
 }

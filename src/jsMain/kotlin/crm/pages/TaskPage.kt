@@ -1,31 +1,21 @@
 package crm.pages
 
-import crm.api.CrmRepository
-import crm.api.EmployeeDto
-import crm.api.FlexCrmApiProvider
-import crm.api.TaskDto
-import crm.api.TaskStatus
 import crm.UserRole
+import crm.api.*
 import crm.currentUser
 import crm.renderApp
 import crm.utils.*
 import kotlinx.browser.document
 import kotlinx.browser.window
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLInputElement
 import org.w3c.dom.HTMLSelectElement
-import crm.api.*
 import org.w3c.dom.HTMLTextAreaElement
-
-private val repository: CrmRepository = FlexCrmApiProvider.repository
 
 fun renderTasks(): Element = div {
     val user = currentUser ?: return@div
     val personal = user.role == UserRole.EMPLOYEE
     val listContainer = div()
-
 
     appendChild(div("page-head") {
         appendChild(div {
@@ -34,7 +24,7 @@ fun renderTasks(): Element = div {
         })
         if (!personal) appendChild(button("+ Добавить задачу", "primary") {
             crm.runUi {
-                val assignees = repository.getTaskAssignees()
+                val assignees = TeamApi.list().filter { it.active }
                 showTaskEditor(null, assignees) { renderApp() }
             }
         })
@@ -44,16 +34,15 @@ fun renderTasks(): Element = div {
     listContainer.textContent = "Загрузка задач..."
 
     crm.runUi {
-        val tasks = if (personal) user.employeeId?.let { repository.getAssignedTasks(it) }.orEmpty()
-            else repository.getTasks()
-        val assignees = if (personal) emptyList() else repository.getTaskAssignees()
+        val tasks = TaskApi.list()
+        val assignees = if (personal) emptyList() else TeamApi.list().filter { it.active }
         listContainer.innerHTML = ""
 
         listContainer.appendChild(div("task-summary") {
             TaskStatus.entries.filter { it != TaskStatus.CANCELLED }.forEach { status ->
                 appendChild(div("panel task-summary-card") {
                     appendChild(div("muted") { textContent = status.title })
-                    appendChild(tag("strong") { textContent = if(tasks.any { it.summaryOnly }) "—" else tasks.count { it.status == status }.toString() })
+                    appendChild(tag("strong") { textContent = tasks.count { it.status == status }.toString() })
                 })
             }
         })
@@ -65,7 +54,7 @@ fun renderTasks(): Element = div {
                 })
             } else {
                 tasks.sortedWith(compareBy<TaskDto> { it.status == TaskStatus.DONE }.thenBy { it.deadline }).forEach { task ->
-                    appendChild(taskItem(task, assignees, personal, user.employeeId) {
+                    appendChild(taskItem(task, assignees, personal) {
                         renderApp()
                     })
                 }
@@ -74,56 +63,56 @@ fun renderTasks(): Element = div {
     }
 }
 
-private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, personal: Boolean, employeeId: Long?, refresh: () -> Unit) = div("task-row") {
+private fun taskItem(task: TaskDto, assignees: List<Account>, personal: Boolean, refresh: () -> Unit) = div("task-row") {
 
     appendChild(div {
         appendChild(tag("strong") { textContent = task.title })
         appendChild(tag("br"))
         appendChild(tag("span", "muted") { textContent = "Срок: " + if(task.deadline.isBlank()) "Без срока" else kotlin.js.Date(task.deadline).toLocaleString("ru-RU") })
         if (!personal) {
-        val assigneeSelect = (document.createElement("select") as HTMLSelectElement).apply {
-            className = "form-control task-assignee"
-            title = "Переназначить ответственного"
-            assignees.forEach { employee ->
-                val option = document.createElement("option")
-                option.textContent = employee.name
-                option.setAttribute("value", employee.id.toString())
-                appendChild(option)
-            }
-            value = (task.assigneeId ?: assignees.singleOrNull { it.name == task.assignee }?.id)?.toString().orEmpty()
-            if (value.isBlank()) {
-                val unassigned = document.createElement("option")
-                unassigned.textContent = "Выберите исполнителя"
-                unassigned.setAttribute("value", "")
-                unassigned.setAttribute("disabled", "")
-                appendChild(unassigned)
-                value = ""
-            }
-            addEventListener("change", {
-                val employee = assignees.firstOrNull { it.id.toString() == value } ?: return@addEventListener
-                crm.runUi {
-                    runCatching { repository.updateTask(task.copy(assignee = employee.name, assigneeId = employee.id)) }
-                        .onFailure { window.alert(it.message ?: "Не удалось назначить исполнителя") }
-                    refresh()
+            val assigneeSelect = (document.createElement("select") as HTMLSelectElement).apply {
+                className = "form-control task-assignee"
+                title = "Переназначить ответственного"
+                assignees.forEach { employee ->
+                    val option = document.createElement("option")
+                    option.textContent = employee.name
+                    option.setAttribute("value", employee.id)
+                    appendChild(option)
                 }
+                value = task.assigneeId.orEmpty()
+                if (value.isBlank()) {
+                    val unassigned = document.createElement("option")
+                    unassigned.textContent = "Выберите исполнителя"
+                    unassigned.setAttribute("value", "")
+                    unassigned.setAttribute("disabled", "")
+                    appendChild(unassigned)
+                    value = ""
+                }
+                addEventListener("change", {
+                    val employee = assignees.firstOrNull { it.id == value } ?: return@addEventListener
+                    crm.runUi {
+                        runCatching { TaskApi.assign(task.id, employee.id) }
+                            .onFailure { window.alert(it.message ?: "Не удалось назначить исполнителя") }
+                        refresh()
+                    }
+                })
+            }
+            appendChild(div("task-assignee-control") {
+                appendChild(tag("span", "muted") { textContent = "Ответственный" })
+                appendChild(assigneeSelect)
             })
-        }
-        appendChild(div("task-assignee-control") {
-            appendChild(tag("span", "muted") { textContent = "Ответственный" })
-            appendChild(assigneeSelect)
-        })
         }
     })
 
     appendChild(div("task-actions") {
         val badgeClass = when (task.priority) {
-            "Высокий" -> "badge orange"
-            "Средний" -> "badge blue"
+            TaskPriority.HIGH -> "badge orange"
+            TaskPriority.MEDIUM -> "badge blue"
             else -> "badge"
         }
-        appendChild(tag("span", badgeClass) { textContent = task.priority })
+        appendChild(tag("span", badgeClass) { textContent = task.priority.title })
 
-        if (employeeId != null) {
+        if (personal) {
             appendChild((document.createElement("select") as HTMLSelectElement).apply {
                 className = "form-control task-status"
                 setAttribute("aria-label", "Статус задачи «${task.title}»")
@@ -138,22 +127,22 @@ private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, personal: Bool
                     val status = TaskStatus.valueOf(value)
                     disabled = true
                     crm.runUi {
-                        runCatching { repository.updateAssignedTaskStatus(employeeId, task.id, status) }
+                        runCatching { TaskApi.changeStatus(task.id, status) }
                             .onFailure { window.alert(it.message ?: "Не удалось изменить статус") }
                         refresh()
                     }
                 })
             })
         } else {
-            appendChild(tag("span", "badge task-state") { textContent = if(task.summaryOnly) "Статус не предоставлен" else task.status.title })
+            appendChild(tag("span", "badge task-state") { textContent = task.status.title })
         }
         if (!personal) appendChild(button("Изменить", "secondary") {
-            crm.runUi { showTaskEditor(ApiCrmRepository.getTask(task.id),repository.getTaskAssignees()) { renderApp() } }
+            crm.runUi { showTaskEditor(TaskApi.get(task.id),TeamApi.list().filter { it.active }) { renderApp() } }
         })
         if (!personal) appendChild(button("Удалить", "secondary") {
             if (window.confirm("Удалить задачу \"${task.title}\"?")) {
                 crm.runUi {
-                    repository.deleteTask(task.id)
+                    TaskApi.delete(task.id)
                     refresh()
                 }
             }
@@ -165,7 +154,7 @@ private fun taskItem(task: TaskDto, assignees: List<EmployeeDto>, personal: Bool
 }
 
 
-private suspend fun showTaskEditor(task: TaskDto?, assignees: List<EmployeeDto>, onSuccess: () -> Unit) {
+private suspend fun showTaskEditor(task: TaskDto?, assignees: List<Account>, onSuccess: () -> Unit) {
     val root=document.getElementById("root") ?: return
     val clients=items(api("getClients"))
     val deals=items(api("getDealsBoard").pipelines).flatMap { p -> items(p.stages).flatMap { stage -> items(stage.deals) } }
@@ -182,10 +171,10 @@ private suspend fun showTaskEditor(task: TaskDto?, assignees: List<EmployeeDto>,
         val d=kotlin.js.Date(it);kotlin.js.Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().take(16)
     }.orEmpty(),"datetime-local")
     val ownerChoices=mutableListOf("" to "Без исполнителя")
-    ownerChoices.addAll(assignees.map { it.id.toString() to it.name })
-    if(task?.assigneeId!=null && assignees.none { it.id==task.assigneeId }) ownerChoices.add(task.assigneeId.toString() to task.assignee)
-    val owner=select(ownerChoices,task?.assigneeId?.toString().orEmpty())
-    val priority=select(listOf("Низкий","Средний","Высокий").map {it to it},task?.priority ?: "Средний")
+    ownerChoices.addAll(assignees.map { it.id to it.name })
+    if(task?.assigneeId!=null && assignees.none { it.id==task.assigneeId }) ownerChoices.add(task.assigneeId to task.assignee)
+    val owner=select(ownerChoices,task?.assigneeId.orEmpty())
+    val priority=select(TaskPriority.entries.map { it.name to it.title }, task?.priority?.name ?: TaskPriority.MEDIUM.name)
     val status=select(TaskStatus.entries.map {it.name to it.title},task?.status?.name ?: "NEW")
     val description=(document.createElement("textarea") as HTMLTextAreaElement).apply {className="form-control";rows=3;maxLength=10000;value=task?.description.orEmpty()}
     val client=select(listOf("" to "Без клиента")+clients.map { (it.id as String) to (it.company_name as? String ?: "${it.first_name} ${it.last_name}") },task?.clientId.orEmpty())
@@ -220,14 +209,19 @@ private suspend fun showTaskEditor(task: TaskDto?, assignees: List<EmployeeDto>,
             submit.disabled=true;cancel.disabled=true
             try {
                 require(title.value.trim().isNotEmpty()) {"Укажите название"}
-                val assignee=owner.value.toLongOrNull()
-                val current=task ?: TaskDto(0,"","","Средний")
-                val updated=current.copy(title=title.value.trim(),deadline=due.value,priority=priority.value,
-                    assigneeId=assignee,assignee=assignees.firstOrNull {it.id==assignee}?.name ?: "Без исполнителя",
-                    status=TaskStatus.valueOf(status.value),description=description.value.ifBlank {null},
-                    clientId=client.value.ifBlank {null},dealId=deal.value.ifBlank {null})
-                if(task==null) repository.addTask(updated) else repository.updateTask(updated)
-                backdrop.remove();onSuccess()
+                val input = TaskInput(
+                    title = title.value.trim(),
+                    deadline = due.value,
+                    priority = TaskPriority.valueOf(priority.value),
+                    assigneeId = owner.value.ifBlank { null },
+                    status = TaskStatus.valueOf(status.value),
+                    description = description.value.ifBlank { null },
+                    clientId = client.value.ifBlank { null },
+                    dealId = deal.value.ifBlank { null }
+                )
+                if (task == null) TaskApi.create(input) else TaskApi.update(task.id, input)
+                backdrop.remove()
+                onSuccess()
             } finally {submit.disabled=false;cancel.disabled=false}
         }
     })
