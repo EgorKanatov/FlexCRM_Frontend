@@ -103,7 +103,7 @@ private fun navButton(label: String, page: Page): Element = button(label, "nav-i
 
 private fun topbar(user: Account): Element = tag("header", "topbar") {
     appendChild(div("workspace-heading") {
-        appendChild(div("muted") { textContent = "Рабочее пространство" })
+        appendChild(div("muted") { textContent = "Вайбовое место" })
         appendChild(div {
             textContent = when (currentPage) {
                 Page.DASHBOARD -> "Обзор"
